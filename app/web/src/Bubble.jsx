@@ -1,3 +1,4 @@
+import { uid } from "./uid.js";
 import { useState } from "react";
 
 export const SHAPES = [
@@ -137,7 +138,7 @@ export function defaultTailFor(bubble) {
 
 export function newBubble() {
   return {
-    id: crypto.randomUUID(),
+    id: uid(),
     text: "New text",
     shape: "speaking",
     font: "comicneue",

@@ -1,3 +1,4 @@
+import { uid } from "./uid.js";
 import { useEffect, useLayoutEffect, useState, useCallback, useRef, Fragment } from "react";
 import html2canvas from "html2canvas";
 import { jsPDF } from "jspdf";
@@ -668,7 +669,7 @@ const escapeXml = (str) =>
 // reader displays comic art at native size/aspect instead of reflowing it like prose.
 function buildEpub(pages, title) {
   const zip = new JSZip();
-  const bookId = `urn:uuid:${crypto.randomUUID()}`;
+  const bookId = `urn:uuid:${uid()}`;
   const pad = (n) => String(n).padStart(3, "0");
 
   // Must be the very FIRST entry in the zip, stored uncompressed — that's how a reader
@@ -3930,7 +3931,7 @@ function MarkerDrawer({ imageUrl, markers, onChangeMarkers, label }) {
         : m.type === "doodle"
         ? m.points.length < 2
         : m.width < 1 || m.height < 1;
-    if (!tooSmall) onChangeMarkers([...markers, { id: crypto.randomUUID(), ...m }]);
+    if (!tooSmall) onChangeMarkers([...markers, { id: uid(), ...m }]);
   };
 
   return (

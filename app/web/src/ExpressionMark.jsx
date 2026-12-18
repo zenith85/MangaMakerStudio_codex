@@ -1,3 +1,4 @@
+import { uid } from "./uid.js";
 import { normalizeSignedDegrees } from "./Bubble";
 
 // Small horror-manga reaction marks placed directly on a panel (typically over a
@@ -37,7 +38,7 @@ export const MAX_LINE_COUNT = 72;
 
 export function newExpression(type = EXPRESSION_TYPES[0].value) {
   return {
-    id: crypto.randomUUID(),
+    id: uid(),
     type,
     x: 34,
     y: 8,
