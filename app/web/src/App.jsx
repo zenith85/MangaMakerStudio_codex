@@ -3857,8 +3857,39 @@ function panelPickerLabel(p) {
   return p.pageTitle ? `${p.pageTitle} · ${name}` : name;
 }
 
+// The Camera POV marker: a dot where the camera stands plus a 60° view cone toward
+// where it looks. Coordinates are 0-100 percentages of a box that is NOT square, so the
+// cone is worked out in aspect-corrected units (x scaled by width/height) and mapped
+// back — otherwise a wide panel would squash the cone's angle.
+function cameraConePoints(m, aspect) {
+  const ax = m.x1 * aspect, ay = m.y1;
+  const dx = (m.x2 - m.x1) * aspect, dy = m.y2 - m.y1;
+  const len = Math.hypot(dx, dy) || 1;
+  const angle = Math.atan2(dy, dx);
+  const half = Math.PI / 6;
+  const edge = (a) => ({ x: (ax + Math.cos(a) * len) / aspect, y: ay + Math.sin(a) * len });
+  return [edge(angle - half), edge(angle + half)];
+}
+
+function CameraMarkerSvg({ marker: m, aspect }) {
+  const [a, b] = cameraConePoints(m, aspect);
+  return (
+    <svg className="edit-marker-arrow-svg" viewBox="0 0 100 100" preserveAspectRatio="none">
+      <polygon
+        points={`${m.x1},${m.y1} ${a.x},${a.y} ${b.x},${b.y}`}
+        fill="rgba(10, 132, 255, 0.2)"
+        stroke="#0a84ff"
+        strokeWidth="0.6"
+        strokeLinejoin="round"
+      />
+      <line x1={m.x1} y1={m.y1} x2={m.x2} y2={m.y2} stroke="#0a84ff" strokeWidth="0.4" strokeDasharray="1.5 1" />
+      <ellipse cx={m.x1} cy={m.y1} rx={2 / aspect} ry={2} fill="#0a84ff" stroke="#fff" strokeWidth="0.5" />
+    </svg>
+  );
+}
+
 function MarkerDrawer({ imageUrl, markers, onChangeMarkers, label }) {
-  const [tool, setTool] = useState("rect"); // "rect" | "arrow" | "doodle" — which shape the next drag draws
+  const [tool, setTool] = useState("rect"); // "rect" | "arrow" | "doodle" | "camera" — which shape the next drag draws
   const [aspect, setAspect] = useState(null);
   const [drawingMarker, setDrawingMarker] = useState(null); // in-progress shape, not yet finalized
   const boxRef = useRef(null);
@@ -3882,8 +3913,8 @@ function MarkerDrawer({ imageUrl, markers, onChangeMarkers, label }) {
     const start = percentFromEvent(e);
     dragRef.current = { tool, start, points: tool === "doodle" ? [start] : undefined };
     setDrawingMarker(
-      tool === "arrow"
-        ? { type: "arrow", x1: start.x, y1: start.y, x2: start.x, y2: start.y }
+      tool === "arrow" || tool === "camera"
+        ? { type: tool, x1: start.x, y1: start.y, x2: start.x, y2: start.y }
         : tool === "doodle"
         ? { type: "doodle", points: [start] }
         : { type: "rect", x: start.x, y: start.y, width: 0, height: 0 }
@@ -3896,8 +3927,10 @@ function MarkerDrawer({ imageUrl, markers, onChangeMarkers, label }) {
     const d = dragRef.current;
     if (!d) return;
     const cur = percentFromEvent(e);
-    if (d.tool === "arrow") {
-      d.last = { type: "arrow", x1: d.start.x, y1: d.start.y, x2: cur.x, y2: cur.y };
+    if (d.tool === "arrow" || d.tool === "camera") {
+      // A camera is drawn the same way as an arrow: press where the camera stands, drag
+      // toward what it's looking at.
+      d.last = { type: d.tool, x1: d.start.x, y1: d.start.y, x2: cur.x, y2: cur.y };
     } else if (d.tool === "doodle") {
       // Every move event appends a point rather than overwriting one — a freehand
       // stroke is the whole path, not a start/end pair like the other two tools.
@@ -3926,12 +3959,15 @@ function MarkerDrawer({ imageUrl, markers, onChangeMarkers, label }) {
     // A stray click (no real drag) leaves a near-zero-size shape — drop it rather than
     // adding a meaningless sliver of a marker.
     const tooSmall =
-      m.type === "arrow"
+      m.type === "arrow" || m.type === "camera"
         ? Math.hypot(m.x2 - m.x1, m.y2 - m.y1) < 1
         : m.type === "doodle"
         ? m.points.length < 2
         : m.width < 1 || m.height < 1;
-    if (!tooSmall) onChangeMarkers([...markers, { id: uid(), ...m }]);
+    if (tooSmall) return;
+    // Only one viewpoint makes sense per edit — a new camera replaces the old one.
+    const kept = m.type === "camera" ? markers.filter((x) => x.type !== "camera") : markers;
+    onChangeMarkers([...kept, { id: uid(), ...m }]);
   };
 
   return (
@@ -3958,6 +3994,14 @@ function MarkerDrawer({ imageUrl, markers, onChangeMarkers, label }) {
           onClick={() => setTool("doodle")}
         >
           Doodle
+        </button>
+        <button
+          type="button"
+          className={`edit-marker-tool-btn${tool === "camera" ? " active" : ""}`}
+          onClick={() => setTool("camera")}
+          title="Drag from where the camera stands toward what it looks at — the scene is redrawn from that viewpoint"
+        >
+          Camera POV
         </button>
       </div>
       <div
@@ -3992,6 +4036,8 @@ function MarkerDrawer({ imageUrl, markers, onChangeMarkers, label }) {
                 markerEnd={`url(#edit-marker-arrowhead-${m.id || "drawing"})`}
               />
             </svg>
+          ) : m.type === "camera" ? (
+            <CameraMarkerSvg key={m.id || "drawing"} marker={m} aspect={aspect || 1} />
           ) : m.type === "doodle" ? (
             <svg key={m.id || "drawing"} className="edit-marker-arrow-svg" viewBox="0 0 100 100" preserveAspectRatio="none">
               <polyline
@@ -5333,7 +5379,9 @@ function PanelEditor({
           <p className="scene-editor-hint">
             Optionally draw on the image below to point Codex at what needs the change —
             a box for an exact spot, an arrow for a direction of motion (e.g. "turn the
-            head this way"). None of this markup shows up in the edited result.
+            head this way"), or Camera POV (drag from where the camera stands toward what
+            it looks at) to redraw the whole scene from that viewpoint. None of this markup
+            shows up in the edited result.
           </p>
           <MarkerDrawer imageUrl={panel.imageUrl} markers={editMarkers} onChangeMarkers={setEditMarkers} />
           <SceneEditor
@@ -5355,7 +5403,7 @@ function PanelEditor({
           <button
             className="primary"
             onClick={requestEdit}
-            disabled={editBusy || !docHasContent(editDoc)}
+            disabled={editBusy || (!docHasContent(editDoc) && !editMarkers.some((m) => m.type === "camera"))}
           >
             {editBusy ? "Requesting edit…" : "Request edit"}
           </button>

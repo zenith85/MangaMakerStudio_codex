@@ -104,7 +104,7 @@ async function normalizeUploadedImage(buffer) {
 
 function isValidMarker(m) {
   if (!m || typeof m !== "object") return false;
-  if (m.type === "arrow") {
+  if (m.type === "arrow" || m.type === "camera") {
     return ["x1", "y1", "x2", "y2"].every((k) => Number.isFinite(m[k])) && Math.hypot(m.x2 - m.x1, m.y2 - m.y1) > 0.5;
   }
   if (m.type === "doodle") {
@@ -136,6 +136,22 @@ async function drawMarkers(imageBuffer, markers) {
       if (m.type === "doodle") {
         const points = m.points.map((p) => `${(p.x / 100) * imgW},${(p.y / 100) * imgH}`).join(" ");
         return `<polyline points="${points}" fill="none" stroke="red" stroke-width="${strokeWidth}" stroke-linecap="round" stroke-linejoin="round" />`;
+      }
+      if (m.type === "camera") {
+        // Blue (not red) so the prompt can tell the viewpoint apart from edit locators:
+        // a dot where the camera stands and a 60° view cone toward where it looks.
+        const x1 = (m.x1 / 100) * imgW;
+        const y1 = (m.y1 / 100) * imgH;
+        const x2 = (m.x2 / 100) * imgW;
+        const y2 = (m.y2 / 100) * imgH;
+        const len = Math.hypot(x2 - x1, y2 - y1);
+        const angle = Math.atan2(y2 - y1, x2 - x1);
+        const edge = (a) => `${x1 + Math.cos(a) * len},${y1 + Math.sin(a) * len}`;
+        const r = strokeWidth * 2.5;
+        return (
+          `<polygon points="${x1},${y1} ${edge(angle - Math.PI / 6)} ${edge(angle + Math.PI / 6)}" fill="rgba(0,90,255,0.25)" stroke="blue" stroke-width="${strokeWidth}" stroke-linejoin="round" />` +
+          `<circle cx="${x1}" cy="${y1}" r="${r}" fill="blue" stroke="white" stroke-width="${strokeWidth / 2}" />`
+        );
       }
       const x = (m.x / 100) * imgW;
       const y = (m.y / 100) * imgH;
@@ -1094,7 +1110,9 @@ app.post("/api/projects/:projectId/pages/:pageId/panels/:panelId/edit", async (r
     const { plainText, characterIds, placeIds, objectIds, referenceIds, panelIds } = sceneDoc
       ? parseSceneDoc(sceneDoc)
       : { plainText: "", characterIds: [], placeIds: [], objectIds: [], referenceIds: [], panelIds: [] };
-    const finalInstructions = plainText || instructions;
+    const hasCamera = validMarkers.some((m) => m.type === "camera");
+    const finalInstructions =
+      plainText || instructions || (hasCamera ? "Redraw the scene from the marked camera point of view." : "");
     if (!finalInstructions?.trim()) return res.status(400).json({ error: "instructions are required" });
 
     const characters = characterIds.map((id) => getEntity(projectId, "characters", id)).filter(Boolean);
@@ -1146,6 +1164,7 @@ app.post("/api/projects/:projectId/pages/:pageId/panels/:panelId/edit", async (r
       continuityPanels,
       stylePreset: page.stylePreset,
       hasMarker: !!markedImage,
+      hasCamera,
       hasManualReference: !!manualReferenceBuffer,
       hasPoseSketch: !!poseSketchBuffer,
     });

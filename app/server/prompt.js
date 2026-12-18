@@ -150,6 +150,7 @@ export function buildEditPrompt({
   continuityPanels = [],
   stylePreset,
   hasMarker = false,
+  hasCamera = false,
   hasManualReference = false,
   hasPoseSketch = false,
 }) {
@@ -162,9 +163,16 @@ export function buildEditPrompt({
       "The SECOND attached reference image is the exact same panel with red annotations drawn on it: a red rectangle marks the exact spot needing the change, a red arrow shows a direction of motion or how something should move/turn, and/or a red freehand doodle circles, underlines, or traces the shape of what needs to change. These are only locators, not part of the artwork. Do not draw, keep, or reference any red rectangle/arrow/doodle/outline in your output; the edited image must look like a normal panel with no markup on it."
     );
   }
+  if (hasCamera) {
+    parts.push(
+      "That SECOND image also has a blue camera marker: the solid blue dot is where a new camera stands in the scene, and the blue cone shows the direction it is looking and its field of view. Redraw the whole scene as it would be seen from that camera position looking in that direction — change the viewing angle, perspective, framing and what is visible accordingly (things behind or beside the camera drop out of frame, things in the cone come into view, characters seen from that side show the matching side of their face/body). It is the same moment: same characters, poses, clothing, setting, lighting and art style, only the viewpoint moves. Do not draw the blue camera, dot or cone."
+    );
+  }
   parts.push(`Requested change: ${instructions?.trim() || "Improve the image."}`);
   parts.push(
-    "Keep everything else in that first image the same (composition, characters, setting, style) except for what the requested change describes."
+    hasCamera
+      ? "Apart from the new camera viewpoint and the requested change, keep the content of that first image the same (characters, setting, style)."
+      : "Keep everything else in that first image the same (composition, characters, setting, style) except for what the requested change describes."
   );
   if (entityParts.length) {
     const afterNth = hasMarker ? "first two" : "first";
