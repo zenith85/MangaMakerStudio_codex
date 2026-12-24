@@ -249,7 +249,26 @@ function withPageImages(projectId, page) {
 // ---------- Projects ----------
 
 app.get("/api/projects", (_req, res) => {
-  res.json(listProjects());
+  // Cover (first image of the first page) and counts, for the project cards on the landing.
+  res.json(
+    listProjects().map((proj) => {
+      try {
+        const pages = listPages(proj.id);
+        let coverUrl = null;
+        for (const pg of pages) {
+          const withImgs = withPageImages(proj.id, pg);
+          const hit = [...withImgs.panels, ...(withImgs.floatingPanels || [])].find((pn) => pn.imageUrl);
+          if (hit) {
+            coverUrl = hit.imageUrl;
+            break;
+          }
+        }
+        return { ...proj, pageCount: pages.length, chapterCount: (proj.chapters || []).length || 1, coverUrl };
+      } catch {
+        return proj;
+      }
+    })
+  );
 });
 
 app.post("/api/projects", (req, res) => {

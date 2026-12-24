@@ -6,6 +6,7 @@ import SiteApp from "./SiteApp.jsx";
 import StudioPicker from "./StudioPicker.jsx";
 import "./index.css";
 import "./main-shell.css";
+import "./ui-refresh.css";
 
 // Top-level entry point: which studio ("manga", "html" or "site") is active, if any — persisted
 // so a returning visitor lands straight back in the same studio instead of re-picking

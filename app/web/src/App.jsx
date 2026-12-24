@@ -2,6 +2,11 @@ import { uid } from "./uid.js";
 import PageLinks from "./PageLinks.jsx";
 import { useEffect, useLayoutEffect, useState, useCallback, useRef, Fragment, memo, useMemo } from "react";
 import html2canvas from "html2canvas";
+import {
+  Plus, LayoutGrid, MoreHorizontal, ChevronLeft, ChevronRight, Languages, RefreshCw, X, Trash2,
+  Pencil, FolderOpen, FilePlus2, SquareStack, LayoutPanelLeft, FileText, FileArchive, BookOpen,
+  ArrowLeft, ArrowRight, Users, MapPin, Box, Image as ImageIcon, Folder, Check,
+} from "lucide-react";
 import { jsPDF } from "jspdf";
 import JSZip from "jszip";
 import { api } from "./api";
@@ -919,69 +924,87 @@ export default function App() {
     }
   };
 
-  // Switching back to a language already shown before is instant — bubble.translations
-  // is never cleared by this, only by hand-editing a bubble's original text (see
-  // Bubble.jsx's commitText) — so there's nothing to re-translate, just flip the page's
-  // display flag via the plain page PATCH. Switching TO a new language calls the actual
-  // /translate route, which only pays for a Codex call on bubbles it hasn't already
-  // translated.
-  // Applies to every page of the open chapter, not just the current one. English is a
-  // plain flag flip per page; other languages hit /translate per page (already-translated
-  // bubbles are skipped server-side), a few pages at a time, with progress in the button.
-  const changeLanguage = async (targetLang) => {
-    if (!currentPage) return;
-    setTranslateError("");
-    const targets = pages.map((p) => (p.id === currentPage.id ? currentPage : p));
-    const applyUpdatedPage = (updated) => {
-      setCurrentPage((cur) => (cur?.id === updated.id ? updated : cur));
-      setAllPages((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
-    };
-    let done = 0;
-    const failed = [];
-    setTranslateBusy(`0/${targets.length}`);
-    const run = async (page) => {
-      try {
-        const updated =
-          targetLang === "en"
-            ? await api.updatePage(currentProjectId, page.id, { language: "en" })
-            : await api.translatePage(currentProjectId, page.id, targetLang);
-        applyUpdatedPage(updated);
-      } catch (err) {
-        failed.push(`page ${page.title}: ${err.message}`);
-      }
-      done += 1;
-      setTranslateBusy(`${done}/${targets.length}`);
-    };
-    const queue = [...targets];
-    const workers = Array.from({ length: Math.min(3, queue.length) }, async () => {
-      while (queue.length) await run(queue.shift());
-    });
-    await Promise.all(workers);
-    if (failed.length) setTranslateError(`Failed on ${failed.length} page(s): ${failed.slice(0, 3).join("; ")}`);
-    setTranslateBusy(false);
+  // Which language version of the chapter is shown. Purely a view setting: picking a
+  // language never translates anything by itself. Remembered per project. Until one is
+  // picked, it follows whatever language most of the chapter's pages were last set to.
+  const [viewLangChoice, setViewLangChoice] = useState(null);
+  useEffect(() => {
+    setViewLangChoice(currentProjectId ? localStorage.getItem(`viewLang:${currentProjectId}`) : null);
+  }, [currentProjectId]);
+  const viewLang = useMemo(() => {
+    if (viewLangChoice) return viewLangChoice;
+    const counts = {};
+    for (const p of pages) {
+      const l = p.language || "en";
+      counts[l] = (counts[l] || 0) + 1;
+    }
+    return Object.keys(counts).sort((a, b) => counts[b] - counts[a])[0] || "en";
+  }, [viewLangChoice, pages]);
+  const chooseViewLang = (lang) => {
+    setViewLangChoice(lang);
+    if (currentProjectId) localStorage.setItem(`viewLang:${currentProjectId}`, lang);
   };
 
-  // Re-translates every bubble on the current page from its original text, replacing
-  // saved translations (e.g. after editing the original, or to get a fresh wording).
-  // Target for the page's Translate/Retranslate button: the page's own language if it's
-  // translated, else the language most of the chapter is in (pages that failed during a
-  // chapter-wide switch stay English and can be caught up this way).
-  const translateTargetLang = useMemo(() => {
-    if (currentPage?.language && currentPage.language !== "en") return currentPage.language;
-    const counts = {};
-    for (const p of pages) if (p.language && p.language !== "en") counts[p.language] = (counts[p.language] || 0) + 1;
-    return Object.keys(counts).sort((a, b) => counts[b] - counts[a])[0] || null;
-  }, [currentPage?.language, pages]);
+  // A page "has" a language version when every bubble with text has a translation in it.
+  const pageHasVersion = (page, lang) =>
+    lang === "en" ||
+    [...(page?.panels || []), ...(page?.floatingPanels || [])].every((pn) =>
+      (pn.bubbles || []).every((b) => !(b.text || "").trim() || b.translations?.[lang])
+    );
 
-  const retranslatePage = async () => {
-    const lang = translateTargetLang;
-    if (!lang || !currentPage) return;
+  // When the shown page has no version in the chosen language, ask once per page and
+  // language whether to translate it. "Not now" isn't asked again this session.
+  const [translateAsk, setTranslateAsk] = useState(null); // { pageId, lang }
+  const dismissedAsks = useRef(new Set());
+  useEffect(() => {
+    if (!currentPage || viewLang === "en" || pageHasVersion(currentPage, viewLang)) {
+      setTranslateAsk((a) => (a && a.pageId === currentPage?.id && a.lang === viewLang && !translateBusy ? null : a));
+      return;
+    }
+    if (dismissedAsks.current.has(`${currentPage.id}:${viewLang}`)) return;
+    setTranslateAsk({ pageId: currentPage.id, lang: viewLang });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentPage, viewLang]);
+
+  // Pages grid: translate the chosen pages into `lang`, 3 at a time. Bubbles that
+  // already have that language are skipped server-side, so re-running is cheap.
+  const translatePages = async (ids, lang, onProgress) => {
+    const failed = [];
+    let done = 0;
+    const queue = [...ids];
+    const worker = async () => {
+      while (queue.length) {
+        const id = queue.shift();
+        try {
+          const updated = await api.translatePage(currentProjectId, id, lang);
+          setCurrentPage((cur) => (cur?.id === updated.id ? updated : cur));
+          setAllPages((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+        } catch {
+          failed.push(allPages.find((p) => p.id === id)?.title || id);
+        }
+        done += 1;
+        onProgress?.(done);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(3, ids.length) }, worker));
+    return { failed };
+  };
+
+  const dismissTranslateAsk = () => {
+    if (translateAsk) dismissedAsks.current.add(`${translateAsk.pageId}:${translateAsk.lang}`);
+    setTranslateAsk(null);
+    setTranslateError("");
+  };
+  const confirmTranslateAsk = async () => {
+    if (!translateAsk) return;
+    const { pageId, lang } = translateAsk;
     setTranslateError("");
     setTranslateBusy(true);
     try {
-      const updated = await api.translatePage(currentProjectId, currentPage.id, lang, currentPage.language === lang);
-      setCurrentPage(updated);
+      const updated = await api.translatePage(currentProjectId, pageId, lang);
+      setCurrentPage((cur) => (cur?.id === updated.id ? updated : cur));
       setAllPages((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      setTranslateAsk(null);
     } catch (err) {
       setTranslateError(err.message);
     } finally {
@@ -1767,39 +1790,131 @@ export default function App() {
     <TerminalOverlay show={showTerminal} projectId={currentProjectId} onToggle={() => setShowTerminal((v) => !v)} />
   );
 
+  const projectName = projects?.find((p) => p.id === currentProjectId)?.name || "";
   return (
+    <div className="app-shell">
+    <header className="app-topbar">
+      <div className="app-brand" onClick={() => setCurrentProjectId(null)} title="All projects">
+        <span className="app-brand-mark">漫</span>
+      </div>
+      <nav className="crumbs" aria-label="Location">
+        <button type="button" className="crumb" onClick={() => setCurrentProjectId(null)}>
+          Projects
+        </button>
+        <ChevronRight className="crumb-sep" size={14} strokeWidth={1.75} aria-hidden="true" />
+        <button
+          type="button"
+          className={`crumb${currentChapterId ? "" : " current"}`}
+          onClick={showChapterList}
+        >
+          {projectName}
+        </button>
+        {currentChapterId && (
+          <>
+            <ChevronRight className="crumb-sep" size={14} strokeWidth={1.75} aria-hidden="true" />
+            <select
+              className="crumb-select"
+              value={currentChapterId}
+              title="Switch chapter"
+              onChange={(e) => (e.target.value === "__list" ? showChapterList() : openChapter(e.target.value))}
+            >
+              {chapters.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.title}
+                </option>
+              ))}
+              <option value="__list">All chapters…</option>
+            </select>
+            <ChevronRight className="crumb-sep" size={14} strokeWidth={1.75} aria-hidden="true" />
+            <select
+              className="crumb-select current"
+              value={currentPage?.id || ""}
+              title="Switch page"
+              onChange={(e) => openPage(e.target.value)}
+            >
+              <option value="" disabled>
+                Select a page…
+              </option>
+              {pages.map((p) => (
+                <option key={p.id} value={p.id}>
+                  Page {p.title}
+                </option>
+              ))}
+            </select>
+            <span className="crumb-count">of {pages.length}</span>
+          </>
+        )}
+      </nav>
+      {currentChapterId && (
+      <PageBar
+        chapters={chapters}
+        currentChapterId={currentChapterId}
+        onSwitchChapter={openChapter}
+        onShowChapters={showChapterList}
+        pages={pages}
+        currentPage={currentPage}
+        onOpen={openPage}
+        onCreate={createPage}
+        onInsertAt={insertPageAt}
+        onChangeLayout={changeLayout}
+        onDelete={deletePage}
+        onRename={renamePage}
+        onOpenPagesManager={() => setShowPagesManager(true)}
+        onAddFloatingPanel={addFloatingPanel}
+        onExportPdf={() => setPdfAsk("page")}
+        onExportCbz={exportPageCbz}
+        onExportAllPdf={() => setPdfAsk("all")}
+        onExportAllCbz={exportAllPagesCbz}
+        onExportAllEpub={exportAllPagesEpub}
+        pdfBusy={pdfBusy}
+        pdfStatus={pdfStatus}
+        pdfSavedPath={pdfSavedPath}
+        onOpenSavedPdf={openSavedPdf}
+        cbzBusy={cbzBusy}
+        cbzStatus={cbzStatus}
+        cbzSavedPath={cbzSavedPath}
+        onOpenSavedCbz={openSavedCbz}
+        epubBusy={epubBusy}
+        epubStatus={epubStatus}
+        epubSavedPath={epubSavedPath}
+        onOpenSavedEpub={openSavedEpub}
+        viewLang={viewLang}
+        onChangeViewLang={chooseViewLang}
+      />
+      )}
+      <div className="app-topbar-actions">
+        <button className="btn btn-ghost btn-sm" onClick={openCurrentProjectFolder} title="Open this project's folder">
+          <FolderOpen size={15} strokeWidth={1.75} aria-hidden="true" />
+          Open folder
+        </button>
+        <ThemeToggle theme={theme} onToggle={toggleTheme} />
+      </div>
+    </header>
     <div className="app">
       <aside className="sidebar">
-        <div className="sidebar-header">
-          <div className="sidebar-header-top">
-            <span className="app-name">Ibraheem Manga Studio</span>
-            <ThemeToggle theme={theme} onToggle={toggleTheme} />
-          </div>
-          <button className="back-link" onClick={() => setCurrentProjectId(null)}>
-            ← Projects
-          </button>
-        </div>
-
-        <button className="open-folder-button" onClick={openCurrentProjectFolder}>
-          Open folder location
-        </button>
+        <div className="sidebar-title">Library</div>
         {folderStatus && (
           <p className={`empty-hint${folderStatus.startsWith("Failed") ? " error" : ""}`}>{folderStatus}</p>
         )}
 
-        <div className="tabs">
-          {ENTITY_KINDS.map((k) => (
+        <div className="tabs tabs-iconic">
+          {ENTITY_KINDS.map((k) => {
+            const KindIcon = { characters: Users, places: MapPin, objects: Box, references: ImageIcon }[k.value];
+            return (
             <button
               key={k.value}
               className={k.value === kind ? "active" : ""}
+              title={k.label}
               onClick={() => {
                 setKind(k.value);
                 setOpenFolderId(null);
               }}
             >
-              {k.label}
+              <KindIcon size={15} strokeWidth={1.75} aria-hidden="true" />
+              <span>{k.value === "references" ? "Refs" : k.label}</span>
             </button>
-          ))}
+            );
+          })}
         </div>
 
         <EntityAssetSection
@@ -1835,43 +1950,7 @@ export default function App() {
           />
         ) : (
         <>
-        <PageBar
-          chapters={chapters}
-          currentChapterId={currentChapterId}
-          onSwitchChapter={openChapter}
-          onShowChapters={showChapterList}
-          pages={pages}
-          currentPage={currentPage}
-          onOpen={openPage}
-          onCreate={createPage}
-          onChangeLayout={changeLayout}
-          onDelete={deletePage}
-          onRename={renamePage}
-          onOpenPagesManager={() => setShowPagesManager(true)}
-          onAddFloatingPanel={addFloatingPanel}
-          onExportPdf={() => setPdfAsk("page")}
-          onExportCbz={exportPageCbz}
-          onExportAllPdf={() => setPdfAsk("all")}
-          onExportAllCbz={exportAllPagesCbz}
-          onExportAllEpub={exportAllPagesEpub}
-          pdfBusy={pdfBusy}
-          pdfStatus={pdfStatus}
-          pdfSavedPath={pdfSavedPath}
-          onOpenSavedPdf={openSavedPdf}
-          cbzBusy={cbzBusy}
-          cbzStatus={cbzStatus}
-          cbzSavedPath={cbzSavedPath}
-          onOpenSavedCbz={openSavedCbz}
-          epubBusy={epubBusy}
-          epubStatus={epubStatus}
-          epubSavedPath={epubSavedPath}
-          onOpenSavedEpub={openSavedEpub}
-          onChangeLanguage={changeLanguage}
-          onRetranslatePage={retranslatePage}
-          translateTargetLang={translateTargetLang}
-          translateBusy={translateBusy}
-          translateError={translateError}
-        />
+
         {currentPage ? (
           <div className="page-canvas-nav">
             <button
@@ -1881,7 +1960,7 @@ export default function App() {
               title="Previous page"
               aria-label="Previous page"
             >
-              ‹
+              <ChevronLeft size={22} strokeWidth={1.75} />
             </button>
             <PageCanvas
               containerRef={pageCanvasRef}
@@ -1893,7 +1972,7 @@ export default function App() {
               onDropImage={uploadPanelImageDropped}
               onDropEntityImage={dropEntityImageOnPanel}
               customFonts={customFonts}
-              lang={currentPage.language || "en"}
+              lang={viewLang}
               onBubblesLive={updateBubblesLive}
               onBubblesCommit={commitBubbles}
               onExpressionsLive={updateExpressionsLive}
@@ -1911,7 +1990,7 @@ export default function App() {
               title="Next page"
               aria-label="Next page"
             >
-              ›
+              <ChevronRight size={22} strokeWidth={1.75} />
             </button>
           </div>
         ) : (
@@ -1935,7 +2014,7 @@ export default function App() {
             onDropImage={() => {}}
             onDropEntityImage={() => {}}
             customFonts={customFonts}
-            lang={pageCapture.page.language || "en"}
+            lang={viewLang}
             onBubblesLive={() => {}}
             onBubblesCommit={() => {}}
             onExpressionsLive={() => {}}
@@ -2021,10 +2100,36 @@ export default function App() {
           onOpenPage={openPage}
           onInsertAt={insertPageAt}
           onReorder={reorderPages}
+          onTranslatePages={translatePages}
+          defaultLang={viewLang}
         />
       )}
 
+      {translateAsk && currentPage?.id === translateAsk.pageId && (
+        <div className="modal-backdrop" onClick={translateBusy ? undefined : dismissTranslateAsk}>
+          <div className="modal translate-ask-modal" onClick={(e) => e.stopPropagation()}>
+            <h2>
+              No {BUBBLE_LANGUAGES.find((l) => l.value === translateAsk.lang)?.label.replace(/\s*\(.*\)$/, "")} version
+            </h2>
+            <p>
+              Page {currentPage.title} has no {BUBBLE_LANGUAGES.find((l) => l.value === translateAsk.lang)?.label} version
+              yet. Would you like me to translate this page?
+            </p>
+            {translateError && <p className="error">{translateError}</p>}
+            <div className="modal-actions">
+              <button type="button" onClick={dismissTranslateAsk} disabled={translateBusy}>
+                Not now
+              </button>
+              <button type="button" className="primary" onClick={confirmTranslateAsk} disabled={translateBusy}>
+                {translateBusy ? "Translating…" : "Translate this page"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {terminalToggle}
+    </div>
     </div>
   );
 }
@@ -2203,48 +2308,79 @@ function ProjectLanding({ projects, onOpen, onCreate, onDelete, theme, onToggleT
 
   return (
     <div className="landing">
-      <div className="landing-header">
-        <h1>Ibraheem Manga Studio</h1>
+      <header className="app-topbar">
+        <div className="app-brand">
+          <span className="app-brand-mark">漫</span>
+          <span className="app-brand-name">Ibraheem Manga Studio</span>
+        </div>
         <ThemeToggle theme={theme} onToggle={onToggleTheme} />
-      </div>
-      <div className="project-grid">
-        {projects.map((p) => (
-          <div className="project-card-wrap" key={p.id}>
-            <button className="project-card" onClick={() => onOpen(p.id)}>
-              {p.name}
-            </button>
-            <button
-              className="project-card-delete"
-              title={`Delete ${p.name}`}
-              onClick={(e) => {
-                e.stopPropagation();
-                onDelete(p.id, p.name);
-              }}
-            >
-              ×
-            </button>
+      </header>
+
+      <div className="landing-body view-enter">
+        <div className="section-head">
+          <div>
+            <h1 className="section-title">Projects</h1>
+            <p className="section-sub">
+              {projects.length} {projects.length === 1 ? "project" : "projects"}
+            </p>
           </div>
-        ))}
-        <button className="project-card project-card-new" onClick={() => setShowForm(true)}>
-          +
-        </button>
-      </div>
-      {projects.length === 0 && !showForm && (
-        <p className="empty-hint">No projects yet — click + to create your first one.</p>
-      )}
-      {showForm && (
-        <form className="new-project-form" onSubmit={submit}>
-          <input
-            placeholder="Project name"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            autoFocus
-          />
-          <button type="submit" className="primary" disabled={busy}>
-            {busy ? "Creating…" : "Create"}
+          <button type="button" className="btn btn-primary" onClick={() => setShowForm(true)}>
+            <Plus size={16} strokeWidth={2} aria-hidden="true" />
+            New project
           </button>
-        </form>
-      )}
+        </div>
+
+        {showForm && (
+          <form className="new-project-form card" onSubmit={submit}>
+            <input placeholder="Project name" value={name} onChange={(e) => setName(e.target.value)} autoFocus />
+            <button type="button" className="btn" onClick={() => setShowForm(false)}>
+              Cancel
+            </button>
+            <button type="submit" className="btn btn-primary" disabled={busy || !name.trim()}>
+              {busy ? "Creating…" : "Create"}
+            </button>
+          </form>
+        )}
+
+        <div className="project-grid">
+          {projects.map((p) => (
+            <div className="project-card-wrap" key={p.id}>
+              <button className="project-card" onClick={() => onOpen(p.id)}>
+                <div className="project-card-cover">
+                  {p.coverUrl ? (
+                    <img src={thumbUrl(p.coverUrl, 400)} alt="" loading="lazy" />
+                  ) : (
+                    <span className="project-card-empty">No pages yet</span>
+                  )}
+                </div>
+                <div className="project-card-info">
+                  <strong>{p.name}</strong>
+                  <span>
+                    {p.pageCount ?? 0} {p.pageCount === 1 ? "page" : "pages"}
+                  </span>
+                </div>
+              </button>
+              <button
+                className="project-card-delete"
+                title={`Delete ${p.name}`}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onDelete(p.id, p.name);
+                }}
+              >
+                <Trash2 size={14} strokeWidth={1.75} />
+              </button>
+            </div>
+          ))}
+          <button className="project-card project-card-new" onClick={() => setShowForm(true)}>
+            <span><Plus size={26} strokeWidth={1.5} /></span>
+            New project
+          </button>
+        </div>
+        {projects.length === 0 && !showForm && (
+          <p className="empty-hint">No projects yet — create your first one.</p>
+        )}
+      </div>
     </div>
   );
 }
@@ -2392,10 +2528,12 @@ function EntityAssetSection({
     <>
       <div className="entity-toolbar">
         <button className="primary add-entity-button" onClick={onAddNew}>
-          + Add new {ENTITY_KINDS.find((k) => k.value === kind).singular}
+          <Plus size={15} strokeWidth={2} aria-hidden="true" />
+          New {ENTITY_KINDS.find((k) => k.value === kind).singular}
         </button>
         <button type="button" className="add-folder-button" onClick={promptNewFolder} title="Group pictures into a folder">
-          + Folder
+          <Folder size={14} strokeWidth={1.75} aria-hidden="true" />
+          Folder
         </button>
       </div>
 
@@ -2526,16 +2664,16 @@ function EntityFolderCard({ folder, count, isDragOver, onOpen, onRename, onDelet
   return (
     <div className={`entity-folder-card${isDragOver ? " drag-over" : ""}`} {...dropProps}>
       <button type="button" className="entity-folder-card-open" onClick={onOpen} title={`Open "${folder.name}"`}>
-        <span className="entity-folder-card-icon">📁</span>
+        <span className="entity-folder-card-icon"><Folder size={16} strokeWidth={1.75} /></span>
         <span className="entity-folder-card-name">{folder.name}</span>
         <span className="entity-folder-card-count">{count}</span>
       </button>
       <div className="entity-folder-card-actions">
         <button type="button" onClick={onRename} title="Rename folder" aria-label="Rename folder">
-          ✎
+          <Pencil size={13} strokeWidth={1.75} />
         </button>
         <button type="button" onClick={onDelete} title="Delete folder" aria-label="Delete folder">
-          ×
+          <X size={13} strokeWidth={1.75} />
         </button>
       </div>
     </div>
@@ -2893,10 +3031,16 @@ function pdfPageImage(canvas, qualityKey) {
 function ChapterList({ projectName, chapters, allPages, onOpen, onCreate, onRename, onDelete }) {
   const [busy, setBusy] = useState(false);
   return (
-    <div className="chapter-list">
-      <h2 className="chapter-list-title">
-        {projectName} <span>Chapters</span>
-      </h2>
+    <div className="chapter-list view-enter">
+      <div className="section-head">
+        <div>
+          <h1 className="section-title">{projectName}</h1>
+          <p className="section-sub">
+            {chapters.length} {chapters.length === 1 ? "chapter" : "chapters"} · {allPages.length}{" "}
+            {allPages.length === 1 ? "page" : "pages"}
+          </p>
+        </div>
+      </div>
       <div className="chapter-grid">
         {chapters.map((c) => {
           const own = allPages.filter((p) => p.chapterId === c.id);
@@ -2926,7 +3070,7 @@ function ChapterList({ projectName, chapters, allPages, onOpen, onCreate, onRena
                     if (next != null && next.trim() && next.trim() !== c.title) onRename(c.id, next.trim());
                   }}
                 >
-                  ✎
+                  <Pencil size={14} strokeWidth={1.75} />
                 </button>
                 {own.length === 0 && chapters.length > 1 && (
                   <button
@@ -2937,7 +3081,7 @@ function ChapterList({ projectName, chapters, allPages, onOpen, onCreate, onRena
                       if (window.confirm(`Delete "${c.title}"?`)) onDelete(c.id);
                     }}
                   >
-                    🗑
+                    <Trash2 size={14} strokeWidth={1.75} />
                   </button>
                 )}
               </div>
@@ -2957,7 +3101,7 @@ function ChapterList({ projectName, chapters, allPages, onOpen, onCreate, onRena
             }
           }}
         >
-          <span>+</span>
+          <span><Plus size={26} strokeWidth={1.5} /></span>
           New chapter
         </button>
       </div>
@@ -2998,6 +3142,7 @@ function PdfQualityDialog({ title, pageCount, current, onCancel, onChoose }) {
 }
 
 function PageBar({
+  onInsertAt,
   chapters,
   currentChapterId,
   onSwitchChapter,
@@ -3028,11 +3173,8 @@ function PageBar({
   epubStatus,
   epubSavedPath,
   onOpenSavedEpub,
-  onChangeLanguage,
-  onRetranslatePage,
-  translateTargetLang,
-  translateBusy,
-  translateError,
+  viewLang,
+  onChangeViewLang,
 }) {
   const [showForm, setShowForm] = useState(false);
   const [showMenu, setShowMenu] = useState(false);
@@ -3085,9 +3227,11 @@ function PageBar({
   // what earlier pages happen to be titled) and carrying over the CURRENT page's
   // layout/style so a run of quick-added pages stays visually consistent with the book
   // rather than resetting to the form's hardcoded defaults every time.
+  // Adds the new page right after the one you're on (not at the end of the chapter),
+  // with the same layout and style; at the end if no page is open.
   const quickAddPage = () => {
-    onCreate({
-      title: String(pages.length + 1),
+    const i = currentPage ? pages.findIndex((p) => p.id === currentPage.id) : -1;
+    onInsertAt(i >= 0 ? i + 1 : pages.length, {
       layout: currentPage?.layout || "grid-2x2",
       stylePreset: currentPage?.stylePreset || "manga_bw",
     });
@@ -3109,12 +3253,10 @@ function PageBar({
             type="button"
             className="page-language-toggle"
             onClick={() => setShowLangMenu((v) => !v)}
-            disabled={translateBusy}
-            title="Translate every speech bubble in this chapter, or switch back to the original"
+            title="Which language version of this chapter to show"
           >
-            {translateBusy
-              ? `Translating${typeof translateBusy === "string" ? ` ${translateBusy}` : ""}…`
-              : BUBBLE_LANGUAGES.find((l) => l.value === (currentPage.language || "en"))?.label}
+            <Languages size={15} strokeWidth={1.75} aria-hidden="true" />
+            {BUBBLE_LANGUAGES.find((l) => l.value === viewLang)?.label}
           </button>
 
           {showLangMenu && (
@@ -3123,10 +3265,10 @@ function PageBar({
                 <button
                   key={l.value}
                   type="button"
-                  className={`page-menu-item${l.value === (currentPage.language || "en") ? " active" : ""}`}
+                  className={`page-menu-item${l.value === viewLang ? " active" : ""}`}
                   onClick={() => {
                     setShowLangMenu(false);
-                    onChangeLanguage(l.value);
+                    onChangeViewLang(l.value);
                   }}
                 >
                   {l.label}
@@ -3136,61 +3278,27 @@ function PageBar({
           )}
         </div>
       )}
-      {currentPage && translateTargetLang && (
-        <button
-          type="button"
-          className="page-language-toggle page-retranslate"
-          onClick={onRetranslatePage}
-          disabled={translateBusy}
-          title={(currentPage.language || "en") === translateTargetLang ? "Retranslate this page from the original text" : "Translate this page"}
-        >
-          ↻ {(currentPage.language || "en") === translateTargetLang ? "Retranslate page" : "Translate page"}
-        </button>
-      )}
-
-      <select
-        className="chapter-select"
-        value={currentChapterId || ""}
-        title="Chapter"
-        onChange={(e) => (e.target.value === "__list" ? onShowChapters() : onSwitchChapter(e.target.value))}
-      >
-        {chapters.map((c) => (
-          <option key={c.id} value={c.id}>
-            {c.title}
-          </option>
-        ))}
-        <option value="__list">☰ All chapters…</option>
-      </select>
-
-      <select value={currentPage?.id || ""} onChange={(e) => onOpen(e.target.value)}>
-        <option value="" disabled>
-          Select a page…
-        </option>
-        {pages.map((p) => (
-          <option key={p.id} value={p.id}>
-            {p.title}
-          </option>
-        ))}
-      </select>
-
+      <div className="toolbar-spacer" />
       <button
         type="button"
-        className="page-menu-trigger"
+        className="page-menu-trigger labeled"
         onClick={quickAddPage}
-        title="Add a new page, named for its position in the book"
+        title="Add a new page right after this one"
         aria-label="Add a new page"
       >
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M8 3v10M3 8h10" /></svg>
+        <Plus size={16} strokeWidth={1.75} aria-hidden="true" />
+        <span>Page</span>
       </button>
 
       <button
         type="button"
-        className="page-menu-trigger"
+        className="page-menu-trigger labeled"
         onClick={onOpenPagesManager}
         title="Manage pages — reorder by drag, insert a page anywhere"
         aria-label="Manage pages"
       >
-        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1" /><rect x="9" y="2.5" width="4.5" height="4.5" rx="1" /><rect x="2.5" y="9" width="4.5" height="4.5" rx="1" /><rect x="9" y="9" width="4.5" height="4.5" rx="1" /></svg>
+        <LayoutGrid size={16} strokeWidth={1.75} aria-hidden="true" />
+        <span>Pages</span>
       </button>
 
       <div className="page-menu-wrap" ref={menuRef}>
@@ -3204,11 +3312,7 @@ function PageBar({
           title="Page actions"
           aria-label="Page actions"
         >
-          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
-            <circle cx="8" cy="3.5" r="1.4" />
-            <circle cx="8" cy="8" r="1.4" />
-            <circle cx="8" cy="12.5" r="1.4" />
-          </svg>
+          <MoreHorizontal size={16} strokeWidth={1.75} aria-hidden="true" />
         </button>
 
         {showMenu && (
@@ -3221,7 +3325,7 @@ function PageBar({
                 setShowMenu(false);
               }}
             >
-              + New page
+              <FilePlus2 size={15} strokeWidth={1.75} className="menu-icon" aria-hidden="true" />New page…
             </button>
             {currentPage && (
               <button
@@ -3233,7 +3337,7 @@ function PageBar({
                   setShowMenu(false);
                 }}
               >
-                + Floating panel
+                <SquareStack size={15} strokeWidth={1.75} className="menu-icon" aria-hidden="true" />Floating panel
               </button>
             )}
             {currentPage && (
@@ -3245,7 +3349,7 @@ function PageBar({
                   setShowLayoutPicker(true);
                 }}
               >
-                Change layout
+                <LayoutPanelLeft size={15} strokeWidth={1.75} className="menu-icon" aria-hidden="true" />Change layout
               </button>
             )}
             {currentPage && (
@@ -3257,9 +3361,10 @@ function PageBar({
                   renamePageTitle();
                 }}
               >
-                Rename page
+                <Pencil size={15} strokeWidth={1.75} className="menu-icon" aria-hidden="true" />Rename page
               </button>
             )}
+            {currentPage && <div className="menu-sep" />}
             {currentPage && (
               <button
                 type="button"
@@ -3270,7 +3375,7 @@ function PageBar({
                   onExportPdf();
                 }}
               >
-                {pdfBusy ? "Saving PDF…" : "Save as PDF"}
+                <FileText size={15} strokeWidth={1.75} className="menu-icon" aria-hidden="true" />{pdfBusy ? "Saving PDF…" : "Save page as PDF"}
               </button>
             )}
             {currentPage && (
@@ -3283,7 +3388,7 @@ function PageBar({
                   onExportCbz();
                 }}
               >
-                {cbzBusy ? "Saving CBZ…" : "Save as CBZ"}
+                <FileArchive size={15} strokeWidth={1.75} className="menu-icon" aria-hidden="true" />{cbzBusy ? "Saving CBZ…" : "Save page as CBZ"}
               </button>
             )}
             {pages.length > 1 && (
@@ -3296,7 +3401,7 @@ function PageBar({
                   onExportAllPdf();
                 }}
               >
-                {pdfBusy ? "Saving PDF…" : "Export all pages as PDF"}
+                <FileText size={15} strokeWidth={1.75} className="menu-icon" aria-hidden="true" />{pdfBusy ? "Saving PDF…" : "Export chapter as PDF"}
               </button>
             )}
             {pages.length > 1 && (
@@ -3309,7 +3414,7 @@ function PageBar({
                   onExportAllCbz();
                 }}
               >
-                {cbzBusy ? "Saving CBZ…" : "Export all pages as CBZ"}
+                <FileArchive size={15} strokeWidth={1.75} className="menu-icon" aria-hidden="true" />{cbzBusy ? "Saving CBZ…" : "Export chapter as CBZ"}
               </button>
             )}
             {pages.length > 1 && (
@@ -3322,9 +3427,10 @@ function PageBar({
                   onExportAllEpub();
                 }}
               >
-                {epubBusy ? "Saving EPUB…" : "Export all pages as EPUB"}
+                <BookOpen size={15} strokeWidth={1.75} className="menu-icon" aria-hidden="true" />{epubBusy ? "Saving EPUB…" : "Export chapter as EPUB"}
               </button>
             )}
+            {currentPage && <div className="menu-sep" />}
             {currentPage && (
               <button
                 type="button"
@@ -3334,7 +3440,7 @@ function PageBar({
                   onDelete(currentPage.id);
                 }}
               >
-                Delete page
+                <Trash2 size={15} strokeWidth={1.75} className="menu-icon" aria-hidden="true" />Delete page
               </button>
             )}
           </div>
@@ -3347,6 +3453,7 @@ function PageBar({
         )}
       </div>
 
+      <div className="page-bar-status">
       {pdfStatus && (
         <span className={`pdf-status${pdfStatus.startsWith("Failed") ? " pdf-status-error" : ""}`}>{pdfStatus}</span>
       )}
@@ -3371,7 +3478,8 @@ function PageBar({
           Open
         </button>
       )}
-      {translateError && <span className="pdf-status pdf-status-error">{translateError}</span>}
+
+      </div>
 
       {showForm && (
         <form className="new-page-form" onSubmit={submit}>
@@ -3404,10 +3512,26 @@ function thumbUrl(url, width = 320) {
 // PageCanvas), each slot filled with that panel's own image. Read-only preview. The whole
 // card is the drop target while dragging: dropping on its left half puts the dragged page
 // before it, right half after it (dropSide), shown as a bar on that edge.
+// Language versions a page has: every bubble with text carries a translation in it.
+// Pages without any text return [] (nothing to translate).
+function pageLangVersions(page) {
+  const bubbles = [...(page.panels || []), ...(page.floatingPanels || [])]
+    .flatMap((pn) => pn.bubbles || [])
+    .filter((b) => (b.text || "").trim());
+  if (!bubbles.length) return [];
+  return BUBBLE_LANGUAGES.filter((l) => l.value !== "en" && bubbles.every((b) => b.translations?.[l.value])).map(
+    (l) => l.value
+  );
+}
+
 const PagesManagerThumb = memo(function PagesManagerThumb({
+  selected,
+  selecting,
+  onToggleSelect,
   page,
   index,
   isCurrent,
+  onOpenAndClose,
   isDragging,
   dropSide,
   isFirst,
@@ -3428,7 +3552,7 @@ const PagesManagerThumb = memo(function PagesManagerThumb({
 
   return (
     <div
-      className={`pages-manager-thumb${isCurrent ? " current" : ""}${isDragging ? " dragging" : ""}${
+      className={`pages-manager-thumb${isCurrent ? " current" : ""}${selected ? " selected" : ""}${isDragging ? " dragging" : ""}${
         dropSide ? ` drop-${dropSide}` : ""
       }`}
       draggable
@@ -3447,9 +3571,28 @@ const PagesManagerThumb = memo(function PagesManagerThumb({
         e.preventDefault();
         onDropThumb(index, sideFromEvent(e));
       }}
-      onClick={() => onOpen(page.id)}
-      title={`Open "${page.title}"`}
+      onClick={(e) => {
+        // While selecting (or with Ctrl/Cmd/Shift), a click toggles selection instead of opening.
+        if (selecting || e.ctrlKey || e.metaKey || e.shiftKey) onToggleSelect(page.id, e);
+        else onOpen(page.id);
+      }}
+      onDoubleClick={() => {
+        if (!selecting) onOpenAndClose(page.id);
+      }}
+      title={selecting ? `Select page ${page.title}` : `Open page ${page.title} (double-click to open and close)`}
     >
+      <button
+        type="button"
+        className={`pages-manager-check${selected ? " on" : ""}`}
+        aria-label={selected ? "Unselect page" : "Select page"}
+        onClick={(e) => {
+          e.stopPropagation();
+          onToggleSelect(page.id, e);
+        }}
+      >
+        {selected && <Check size={13} strokeWidth={3} />}
+      </button>
+      {isCurrent && <span className="pages-manager-current-badge">Current</span>}
       <div
         className="pages-manager-thumb-image"
         style={isFreeform ? undefined : { gridTemplateAreas: template.areas, gridTemplateColumns: template.columns, gridTemplateRows: template.rows }}
@@ -3480,7 +3623,24 @@ const PagesManagerThumb = memo(function PagesManagerThumb({
           </div>
         ))}
       </div>
-      <span className="pages-manager-thumb-label">{page.title}</span>
+      {(() => {
+        const hasImage = [...page.panels, ...(page.floatingPanels || [])].some((pn) => pn.imageUrl);
+        if (hasImage) return null;
+        const text = [...page.panels, ...(page.floatingPanels || [])]
+          .flatMap((pn) => pn.bubbles || [])
+          .map((b) => b.text)
+          .filter(Boolean)
+          .join(" · ");
+        return text ? <div className="pages-manager-thumb-text">{text}</div> : null;
+      })()}
+      <span className="pages-manager-thumb-label">
+        {page.title}
+        {pageLangVersions(page).map((l) => (
+          <span key={l} className="pages-manager-lang" title={`Has a ${l.toUpperCase()} version`}>
+            {l.toUpperCase()}
+          </span>
+        ))}
+      </span>
 
       {/* Insert buttons sit in the gaps beside the card (visible on hover). Every card has
           one after it; only the first card also gets one before it. */}
@@ -3516,13 +3676,64 @@ const PagesManagerThumb = memo(function PagesManagerThumb({
 // onto another (left/right half = before/after), or use the + beside any page / the "Add
 // page" card to insert. Page titles are kept in sync with position by the /pages/reorder
 // route.
-function PagesManagerModal({ pages, currentPage, onClose, onOpenPage, onInsertAt, onReorder }) {
+function PagesManagerModal({ pages, currentPage, onClose, onOpenPage, onInsertAt, onReorder, onTranslatePages, defaultLang }) {
+  // Selection: click a page's checkbox (or Ctrl/Shift-click) to start; while anything is
+  // selected, plain clicks toggle too. Shift-click selects the range from the last click.
+  const [selectedIds, setSelectedIds] = useState(() => new Set());
+  const lastToggled = useRef(null);
+  const selecting = selectedIds.size > 0;
+  const toggleSelect = useCallback(
+    (id, e) => {
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        if (e?.shiftKey && lastToggled.current) {
+          const a = pages.findIndex((p) => p.id === lastToggled.current);
+          const b = pages.findIndex((p) => p.id === id);
+          const [lo, hi] = a < b ? [a, b] : [b, a];
+          for (let i = lo; i <= hi; i++) next.add(pages[i].id);
+        } else if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+      lastToggled.current = id;
+    },
+    [pages]
+  );
+  const allSelected = pages.length > 0 && selectedIds.size === pages.length;
+  const selectAll = () => setSelectedIds(allSelected ? new Set() : new Set(pages.map((p) => p.id)));
+  const clearSelection = () => setSelectedIds(new Set());
+
+  const [translateLang, setTranslateLang] = useState(defaultLang && defaultLang !== "en" ? defaultLang : "ko");
+  const [translating, setTranslating] = useState(null); // "3/10" while running
+  const [translateMsg, setTranslateMsg] = useState("");
+  const translateSelected = async () => {
+    const ids = pages.filter((p) => selectedIds.has(p.id)).map((p) => p.id);
+    if (!ids.length) return;
+    setTranslateMsg("");
+    setTranslating(`0/${ids.length}`);
+    const { failed } = await onTranslatePages(ids, translateLang, (done) => setTranslating(`${done}/${ids.length}`));
+    setTranslating(null);
+    const name = BUBBLE_LANGUAGES.find((l) => l.value === translateLang)?.label;
+    setTranslateMsg(
+      failed.length
+        ? `Translated ${ids.length - failed.length} of ${ids.length} to ${name}. Failed: ${failed.join(", ")}`
+        : `Translated ${ids.length} ${ids.length === 1 ? "page" : "pages"} to ${name}.`
+    );
+    if (!failed.length) clearSelection();
+  };
+
   const [dragIndex, setDragIndex] = useState(null); // index of the page being dragged
   const [dropTarget, setDropTarget] = useState(null); // { index, side } under the cursor
   const [busy, setBusy] = useState(false);
   const scrollRef = useRef(null);
   const dragIndexRef = useRef(null);
   dragIndexRef.current = dragIndex;
+
+  // Open scrolled to the page you're on (centered), not to page 1.
+  useEffect(() => {
+    const el = scrollRef.current?.querySelector(".pages-manager-thumb.current");
+    if (el) el.scrollIntoView({ block: "center" });
+  }, []);
 
   const run = async (fn) => {
     setBusy(true);
@@ -3563,6 +3774,13 @@ function PagesManagerModal({ pages, currentPage, onClose, onOpenPage, onInsertAt
   // Clicking + (or Add page) first asks for the new page's layout and art style,
   // defaulting to the page just before the insertion point.
   const [pendingInsert, setPendingInsert] = useState(null); // { index, layout, stylePreset }
+  const openAndClose = useCallback(
+    (id) => {
+      onOpenPage(id);
+      onClose();
+    },
+    [onOpenPage, onClose]
+  );
   const insertAt = useCallback(
     (index) => {
       const neighbor = pages[Math.max(0, index - 1)];
@@ -3596,15 +3814,21 @@ function PagesManagerModal({ pages, currentPage, onClose, onOpenPage, onInsertAt
       <div className="modal pages-manager-modal" onClick={(e) => e.stopPropagation()}>
         <div className="pages-manager-header">
           <h2>
-            Manage pages <span className="pages-manager-count">{pages.length} pages</span>
+            Pages <span className="pages-manager-count">{pages.length} pages</span>
           </h2>
+          <button type="button" className="btn btn-sm pages-manager-selectall" onClick={selectAll}>
+            <span className={`pages-manager-check inline${allSelected ? " on" : ""}`}>
+              {allSelected && <Check size={12} strokeWidth={3} />}
+            </span>
+            {allSelected ? "Unselect all" : "Select all"}
+          </button>
           <button type="button" className="pages-manager-close" onClick={onClose} aria-label="Close">
-            ×
+            <X size={18} strokeWidth={1.75} />
           </button>
         </div>
         <p className="empty-hint">
-          Drag a page onto another to move it (a blue line shows where it lands). Hover between pages and click + to
-          insert a new one. Click a page to open it.
+          Click to open · double-click to open and close · drag to move · + between pages to insert · tick the box (or
+          Shift-click a range) to select pages to translate.
         </p>
 
         <div
@@ -3619,10 +3843,14 @@ function PagesManagerModal({ pages, currentPage, onClose, onOpenPage, onInsertAt
                 page={page}
                 index={index}
                 isCurrent={page.id === currentPage?.id}
+                selected={selectedIds.has(page.id)}
+                selecting={selecting}
+                onToggleSelect={toggleSelect}
                 isDragging={dragIndex === index}
                 dropSide={dragIndex != null && dropTarget?.index === index && dragIndex !== index ? dropTarget.side : null}
                 isFirst={index === 0}
                 onOpen={onOpenPage}
+                onOpenAndClose={openAndClose}
                 onDragStart={onDragStart}
                 onDragEnd={onDragEnd}
                 onDragOverThumb={onDragOverThumb}
@@ -3670,9 +3898,32 @@ function PagesManagerModal({ pages, currentPage, onClose, onOpenPage, onInsertAt
           </div>
         )}
 
-        <div className="modal-actions">
-          {busy && <span className="pages-manager-busy">Saving…</span>}
-          <button type="button" onClick={onClose}>
+        <div className="pages-manager-footer">
+          {selecting ? (
+            <div className="pages-manager-selbar">
+              <span className="pages-manager-selcount">
+                {selectedIds.size} {selectedIds.size === 1 ? "page" : "pages"} selected
+              </span>
+              <button type="button" className="btn btn-ghost btn-sm" onClick={clearSelection} disabled={!!translating}>
+                Clear
+              </button>
+              <span className="pages-manager-selgap" />
+              <Languages size={16} strokeWidth={1.75} aria-hidden="true" className="menu-icon" />
+              <select value={translateLang} onChange={(e) => setTranslateLang(e.target.value)} disabled={!!translating}>
+                {BUBBLE_LANGUAGES.filter((l) => l.value !== "en").map((l) => (
+                  <option key={l.value} value={l.value}>
+                    {l.label}
+                  </option>
+                ))}
+              </select>
+              <button type="button" className="btn btn-primary" onClick={translateSelected} disabled={!!translating}>
+                {translating ? `Translating ${translating}…` : "Translate"}
+              </button>
+            </div>
+          ) : (
+            <span className="pages-manager-footnote">{translateMsg || (busy ? "Saving…" : "")}</span>
+          )}
+          <button type="button" className="btn" onClick={onClose} disabled={!!translating}>
             Done
           </button>
         </div>
@@ -5569,10 +5820,13 @@ function PanelEditor({
       <div className="panel-editor-header">
         <h3>{panel.floating ? "Floating panel" : `Panel ${panel.order + 1}`}</h3>
         <div className="panel-editor-header-actions">
-          <button className="delete-panel" onClick={() => onDelete(panel.id)}>
-            Delete panel
+          <button className="delete-panel" onClick={() => onDelete(panel.id)} title="Delete panel">
+            <Trash2 size={14} strokeWidth={1.75} aria-hidden="true" />
+            Delete
           </button>
-          <button onClick={onClose}>Close</button>
+          <button className="icon-only" onClick={onClose} title="Close" aria-label="Close">
+            <X size={18} strokeWidth={1.75} />
+          </button>
         </div>
       </div>
 
@@ -5610,7 +5864,7 @@ function PanelEditor({
             onClick={() => onMove(panel.id, "left")}
             disabled={panel.order === 0}
           >
-            ← Move earlier
+            <ArrowLeft size={14} strokeWidth={1.75} aria-hidden="true" /> Move earlier
           </button>
           <button
             className="panel-move-btn"
@@ -5618,7 +5872,7 @@ function PanelEditor({
             onClick={() => onMove(panel.id, "right")}
             disabled={panel.order === page.panels.length - 1}
           >
-            Move later →
+            Move later <ArrowRight size={14} strokeWidth={1.75} aria-hidden="true" />
           </button>
         </div>
       )}

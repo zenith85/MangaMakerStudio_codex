@@ -1,0 +1,1133 @@
+/* ==========================================================================
+   UI refresh — one design system layered over index.css.
+   Loaded after index.css (see main.jsx), so equal-specificity rules here win.
+   Scoped to Manga Studio's roots (.landing, .app-shell) and its modals so the
+   other studios (BookApp/SiteApp) are untouched.
+
+   Reference points: Figma / Linear / Clip Studio's app shells — a slim global top
+   bar with a breadcrumb path, a left library, a centered canvas on a quiet stage,
+   a right inspector, one 4px spacing scale, one accent, quiet secondary buttons,
+   and short, purposeful motion.
+   ========================================================================== */
+
+:root {
+  --accent: #5b6cff;
+  --accent-hover: #4b5bef;
+  --accent-soft: rgba(91, 108, 255, 0.14);
+  --accent-ring: rgba(91, 108, 255, 0.45);
+  --danger: #ff5c6c;
+  --success: #3ccf91;
+
+  --radius-sm: 6px;
+  --radius: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px;
+
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow: 0 6px 20px rgba(0, 0, 0, 0.28);
+  --shadow-lg: 0 18px 50px rgba(0, 0, 0, 0.45);
+
+  --topbar-h: 52px;
+  --control-h: 32px;
+
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --dur-fast: 120ms;
+  --dur: 200ms;
+
+  --bg-canvas: #111216;
+  --bg-surface: #181920;
+  --bg-surface-alt: #1f2028;
+  --bg-elevated: #21222b;
+  --bg-input: #1f2028;
+  --bg-input-hover: #2a2b36;
+  --border-soft: #262731;
+  --border: #31323e;
+  --text-primary: #ececf1;
+  --text-secondary: #c4c5cf;
+  --text-muted: #8d8f9c;
+  --text-faint: #6b6d79;
+  --accent-tint-bg: var(--accent-soft);
+}
+
+:root[data-theme="light"] {
+  --bg-canvas: #f1f2f6;
+  --bg-surface: #ffffff;
+  --bg-surface-alt: #f5f6f9;
+  --bg-elevated: #ffffff;
+  --bg-input: #f3f4f7;
+  --bg-input-hover: #e9ebf0;
+  --border-soft: #e4e6ec;
+  --border: #d5d8e0;
+  --text-primary: #17181d;
+  --text-secondary: #3d3f49;
+  --text-muted: #6a6d78;
+  --text-faint: #8b8e98;
+  --shadow-sm: 0 1px 2px rgba(20, 22, 40, 0.08);
+  --shadow: 0 6px 20px rgba(20, 22, 40, 0.1);
+  --shadow-lg: 0 18px 50px rgba(20, 22, 40, 0.18);
+}
+
+body {
+  font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  font-size: 13px;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* ---------- Base controls ---------- */
+
+:is(.app-shell, .landing, .modal-backdrop) :is(button, select, input, textarea) {
+  font-family: inherit;
+  transition: background var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease),
+    color var(--dur-fast) var(--ease), box-shadow var(--dur-fast) var(--ease), opacity var(--dur-fast);
+}
+
+:is(.app-shell, .landing, .modal-backdrop) :is(input, select, textarea) {
+  border-radius: var(--radius-sm);
+  border-color: var(--border);
+  background: var(--bg-input);
+}
+
+:is(.app-shell, .landing, .modal-backdrop) :is(input, select, textarea):hover {
+  border-color: color-mix(in srgb, var(--border) 60%, var(--text-faint));
+}
+
+:is(.app-shell, .landing, .modal-backdrop) :is(input, select, textarea, button):focus-visible {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+:is(.app-shell, .landing, .modal-backdrop) select {
+  appearance: none;
+  -webkit-appearance: none;
+  padding-right: 28px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%238d8f9c' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  cursor: pointer;
+}
+
+/* Generic button system for new markup. */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: var(--control-h);
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-surface-alt);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.btn:hover:not(:disabled) {
+  background: var(--bg-input-hover);
+}
+.btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.btn-primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.btn-primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+  border-color: var(--accent-hover);
+}
+.btn-ghost {
+  background: transparent;
+  border-color: transparent;
+  color: var(--text-muted);
+}
+.btn-ghost:hover:not(:disabled) {
+  background: var(--bg-input-hover);
+  color: var(--text-primary);
+}
+.btn-sm {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 12px;
+}
+
+button.primary {
+  background: var(--accent);
+  border-radius: var(--radius);
+  font-size: 13px;
+  padding: 9px 12px;
+  box-shadow: var(--shadow-sm);
+}
+button.primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-lg);
+}
+
+.empty-hint {
+  color: var(--text-muted);
+}
+
+/* ---------- Motion ---------- */
+
+@keyframes ui-fade-up {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes ui-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+@keyframes ui-pop {
+  from { opacity: 0; transform: translateY(4px) scale(0.98); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes ui-slide-in-right {
+  from { opacity: 0; transform: translateX(16px); }
+  to { opacity: 1; transform: none; }
+}
+
+.view-enter {
+  animation: ui-fade-up var(--dur) var(--ease) both;
+}
+.modal-backdrop {
+  animation: ui-fade var(--dur) var(--ease) both;
+  backdrop-filter: blur(3px);
+  background: rgba(8, 9, 12, 0.55);
+}
+.modal {
+  animation: ui-pop var(--dur) var(--ease) both;
+  border-radius: var(--radius-xl);
+  border-color: var(--border-soft);
+  box-shadow: var(--shadow-lg);
+}
+.page-menu-popover {
+  animation: ui-pop var(--dur-fast) var(--ease) both;
+  border-radius: var(--radius-lg);
+  border-color: var(--border-soft);
+  box-shadow: var(--shadow-lg);
+  padding: 6px;
+}
+.panel-editor {
+  animation: ui-slide-in-right var(--dur) var(--ease) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .view-enter,
+  .modal-backdrop,
+  .modal,
+  .page-menu-popover,
+  .panel-editor {
+    animation: none;
+  }
+}
+
+/* ---------- App shell ---------- */
+
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100vh;
+}
+
+.app-topbar {
+  height: var(--topbar-h);
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 0 16px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-soft);
+  position: relative;
+  z-index: 5;
+}
+
+.app-brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.app-brand-mark {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius);
+  display: grid;
+  place-items: center;
+  background: linear-gradient(135deg, #6d7bff, #9b5cff);
+  color: #fff;
+  font-weight: 700;
+  font-size: 15px;
+  box-shadow: var(--shadow-sm);
+}
+.app-brand-name {
+  font-weight: 650;
+  font-size: 14px;
+  letter-spacing: -0.01em;
+}
+
+.crumbs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+}
+.crumb {
+  background: none;
+  border: none;
+  color: var(--text-muted);
+  font-size: 13px;
+  padding: 5px 8px;
+  border-radius: var(--radius-sm);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 260px;
+}
+.crumb:hover {
+  background: var(--bg-input-hover);
+  color: var(--text-primary);
+}
+.crumb.current {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+.crumb-sep {
+  color: var(--text-faint);
+  padding: 0 2px;
+  user-select: none;
+}
+.app-shell .crumb-select {
+  height: 30px;
+  border: 1px solid transparent;
+  background-color: transparent;
+  color: var(--text-muted);
+  font-size: 13px;
+  padding: 0 26px 0 8px;
+  background-position: right 8px center;
+}
+.app-shell .crumb-select:hover {
+  background-color: var(--bg-input-hover);
+  border-color: transparent;
+  color: var(--text-primary);
+}
+.app-shell .crumb-select.current {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+.crumb-count {
+  color: var(--text-faint);
+  font-size: 12px;
+  margin-left: 2px;
+  white-space: nowrap;
+}
+.app-topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.app-shell > .app {
+  height: auto;
+  flex: 1;
+  min-height: 0;
+}
+
+/* ---------- Sidebar (library) ---------- */
+
+.app-shell .sidebar {
+  width: 264px;
+  padding: 14px 12px 64px;
+  background: var(--bg-surface);
+}
+.sidebar-title {
+  font-size: 11px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-faint);
+  margin: 2px 4px 10px;
+}
+
+/* Segmented control — used for the library tabs and the inspector tabs. */
+.app-shell .tabs:not(.panel-editor-move-row) {
+  background: var(--bg-input);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius);
+  padding: 3px;
+  gap: 2px;
+}
+.app-shell .tabs:not(.panel-editor-move-row) button {
+  background: transparent;
+  border: none;
+  border-radius: var(--radius-sm);
+  color: var(--text-muted);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 6px 4px;
+}
+.app-shell .tabs:not(.panel-editor-move-row) button:hover:not(.active) {
+  color: var(--text-primary);
+}
+.app-shell .tabs:not(.panel-editor-move-row) button.active {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  box-shadow: var(--shadow-sm), 0 0 0 1px var(--border-soft);
+}
+
+.app-shell .asset-card {
+  background: var(--bg-surface-alt);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius);
+  transition: border-color var(--dur-fast), transform var(--dur-fast) var(--ease);
+}
+.app-shell .asset-card:hover {
+  border-color: var(--border);
+  transform: translateY(-1px);
+}
+
+/* ---------- Main stage ---------- */
+
+.app-shell .main {
+  padding: 14px 24px 80px;
+  background:
+    radial-gradient(circle at 1px 1px, color-mix(in srgb, var(--text-faint) 18%, transparent) 1px, transparent 0) 0 0 / 22px 22px,
+    var(--bg-canvas);
+}
+
+/* Toolbar above the page */
+.app-shell .page-bar {
+  flex-wrap: nowrap;
+  gap: 6px;
+  padding: 6px;
+  margin: 0 auto 16px;
+  max-width: 900px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+}
+.app-shell .page-bar.page-bar {
+  flex-wrap: wrap;
+}
+.toolbar-spacer {
+  flex: 1;
+}
+.app-shell .page-bar button,
+.app-shell .page-bar select,
+.app-shell .page-language-toggle {
+  height: var(--control-h);
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background-color: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+.app-shell .page-bar button:hover:not(:disabled),
+.app-shell .page-language-toggle:hover:not(:disabled) {
+  background-color: var(--bg-input-hover);
+  border-color: transparent;
+  color: var(--text-primary);
+}
+.app-shell .page-bar .page-menu-trigger {
+  width: var(--control-h);
+  height: var(--control-h);
+  padding: 0;
+}
+.app-shell .page-bar .page-menu-trigger:hover {
+  color: var(--text-primary);
+}
+.app-shell .page-language-toggle {
+  border-color: var(--border-soft);
+  background-color: var(--bg-surface-alt);
+}
+.app-shell .page-bar .page-menu-popover button {
+  height: auto;
+  padding: 8px 10px;
+}
+/* Menus on the right half of the toolbar open leftwards, so they stay on screen. */
+.app-shell .toolbar-spacer ~ .page-menu-wrap .page-menu-popover {
+  left: auto;
+  right: 0;
+}
+.app-shell .page-menu-item {
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+}
+.app-shell .page-menu-item:hover:not(:disabled),
+.app-shell .page-menu-item.active {
+  background: var(--bg-input-hover);
+}
+
+/* The page itself sits on the stage like paper. */
+.app-shell .page-canvas-nav {
+  justify-content: center;
+  gap: 18px;
+}
+.app-shell .page-canvas {
+  border-radius: 6px;
+  box-shadow: 0 0 0 1px var(--border-soft), var(--shadow-lg);
+}
+.app-shell .page-nav-arrow {
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  font-size: 26px;
+  line-height: 1;
+  padding: 0 0 3px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-soft);
+  color: var(--text-secondary);
+  box-shadow: var(--shadow-sm);
+}
+.app-shell .page-nav-arrow:hover:not(:disabled) {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  border-color: var(--border);
+  transform: scale(1.05);
+}
+.app-shell .page-nav-arrow:disabled {
+  opacity: 0.3;
+}
+
+/* ---------- Inspector (panel editor) ---------- */
+
+.app-shell .panel-editor {
+  width: 420px;
+  padding: 0 16px 80px;
+  background: var(--bg-surface);
+}
+.app-shell .panel-editor-header {
+  position: sticky;
+  top: 0;
+  z-index: 3;
+  margin: 0 -16px 12px;
+  padding: 14px 16px 12px;
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border-soft);
+}
+.app-shell .panel-editor-header h3 {
+  margin: 0;
+  font-size: 15px;
+  font-weight: 650;
+}
+.app-shell .panel-editor-header-actions button {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+}
+.app-shell .panel-editor-header-actions button:hover {
+  background: var(--bg-input-hover);
+  color: var(--text-primary);
+}
+.app-shell .panel-editor-header-actions .delete-panel {
+  color: var(--danger);
+}
+.app-shell .panel-editor-header-actions .delete-panel:hover {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  color: var(--danger);
+}
+.app-shell .panel-editor-tabs {
+  margin-bottom: 10px;
+}
+.app-shell .panel-editor-move-row {
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.app-shell .panel-editor-move-row button.panel-move-btn {
+  background: var(--bg-surface-alt);
+  border: 1px solid var(--border-soft);
+  color: var(--text-secondary);
+  font-size: 12px;
+  height: 30px;
+}
+.app-shell .panel-editor-move-row button.panel-move-btn:hover:not(:disabled) {
+  background: var(--bg-input-hover);
+  border-color: var(--border);
+  color: var(--text-primary);
+}
+.app-shell .panel-editor h4 {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  color: var(--text-faint);
+}
+.app-shell .scene-editor-hint {
+  color: var(--text-faint);
+}
+
+/* ---------- Landing (projects) ---------- */
+
+.landing {
+  min-height: 100vh;
+  display: block;
+  padding: 0;
+  background: var(--bg-canvas);
+}
+.landing-body {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 36px 32px 80px;
+}
+.section-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 22px;
+}
+.section-title {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.section-sub {
+  margin: 4px 0 0;
+  color: var(--text-muted);
+  font-size: 13px;
+}
+.landing .new-project-form {
+  display: flex;
+  gap: 8px;
+  padding: 12px;
+  margin-bottom: 20px;
+  max-width: 520px;
+  animation: ui-pop var(--dur) var(--ease) both;
+}
+.landing .new-project-form input {
+  flex: 1;
+  height: var(--control-h);
+}
+
+.project-grid,
+.app-shell .chapter-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 18px;
+  width: 100%;
+  max-width: none;
+}
+.project-card-wrap {
+  aspect-ratio: auto;
+}
+.project-card,
+.app-shell .chapter-card {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: auto;
+  padding: 0;
+  overflow: hidden;
+  text-align: left;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  transition: transform var(--dur) var(--ease), box-shadow var(--dur) var(--ease), border-color var(--dur);
+}
+.project-card:hover,
+.app-shell .chapter-card:hover {
+  transform: translateY(-3px);
+  border-color: var(--border);
+  box-shadow: var(--shadow);
+}
+.project-card-cover,
+.app-shell .chapter-card-cover {
+  aspect-ratio: 3 / 4;
+  width: 100%;
+  background: var(--bg-surface-alt);
+  display: grid;
+  place-items: center;
+  overflow: hidden;
+  border-bottom: 1px solid var(--border-soft);
+}
+.project-card-cover img,
+.app-shell .chapter-card-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 400ms var(--ease);
+}
+.project-card:hover .project-card-cover img,
+.app-shell .chapter-card:hover .chapter-card-cover img {
+  transform: scale(1.03);
+}
+.project-card-empty {
+  color: var(--text-faint);
+  font-size: 12px;
+}
+.project-card-info,
+.app-shell .chapter-card-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px 12px;
+}
+.project-card-info strong,
+.app-shell .chapter-card-info strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.project-card-info span,
+.app-shell .chapter-card-info span {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.project-card-new,
+.app-shell .chapter-card-new {
+  aspect-ratio: auto;
+  min-height: 100%;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-muted);
+  background: transparent;
+  border: 1.5px dashed var(--border);
+  box-shadow: none;
+}
+.project-card-new span,
+.app-shell .chapter-card-new span {
+  font-size: 28px;
+  line-height: 1;
+  color: var(--accent);
+}
+.project-card-new:hover,
+.app-shell .chapter-card-new:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--text-primary);
+  background: var(--accent-soft);
+}
+.project-card-delete {
+  top: 8px;
+  right: 8px;
+  width: 26px;
+  height: 26px;
+  opacity: 0;
+  background: rgba(10, 10, 14, 0.7);
+  color: #fff;
+  backdrop-filter: blur(4px);
+  transition: opacity var(--dur-fast), background var(--dur-fast);
+}
+.project-card-wrap:hover .project-card-delete,
+.project-card-delete:focus-visible {
+  opacity: 1;
+}
+.project-card-delete:hover {
+  background: var(--danger);
+}
+
+.app-shell .chapter-list {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 18px 8px;
+}
+
+/* ---------- Modals ---------- */
+
+.modal h2 {
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+.modal-actions button {
+  height: var(--control-h);
+  padding: 0 14px;
+  border-radius: var(--radius-sm);
+  font-weight: 500;
+}
+.modal-actions button:hover:not(:disabled) {
+  background: var(--bg-input-hover);
+}
+.modal-actions button.primary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: #fff;
+}
+.modal-actions button.primary:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+/* Floating "Studios" button and terminal toggle match the new controls. */
+.studio-switcher-fab {
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+  border-color: var(--border-soft);
+  border-radius: var(--radius);
+  box-shadow: var(--shadow);
+}
+
+/* ---------- Icons ---------- */
+
+.app-shell svg.lucide,
+.landing svg.lucide {
+  flex-shrink: 0;
+}
+.app-shell .page-bar button,
+.app-shell .page-language-toggle,
+.app-shell .panel-editor-header-actions button,
+.app-shell .panel-editor-move-row button.panel-move-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.crumb-sep {
+  color: var(--text-faint);
+  flex-shrink: 0;
+}
+.app-shell .page-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.menu-icon {
+  color: var(--text-muted);
+}
+.page-menu-item-danger .menu-icon {
+  color: inherit;
+}
+.menu-sep {
+  height: 1px;
+  background: var(--border-soft);
+  margin: 4px 6px;
+}
+.app-shell .panel-editor-header-actions {
+  gap: 4px;
+}
+.app-shell .panel-editor-header-actions button.icon-only {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+}
+.app-shell .tabs-iconic button {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 6px 2px 5px;
+  font-size: 11px;
+}
+.project-card-delete {
+  display: grid;
+  place-items: center;
+}
+.project-card-new span,
+.app-shell .chapter-card-new span {
+  display: grid;
+  place-items: center;
+}
+.app-shell .chapter-card-actions button {
+  display: grid;
+  place-items: center;
+}
+.entity-folder-card-icon,
+.entity-folder-card-actions button {
+  display: inline-grid;
+  place-items: center;
+}
+.pages-manager-close {
+  display: grid;
+  place-items: center;
+}
+.app-topbar > .theme-toggle { margin-left: auto; }
+.app-shell .crumb-select {
+  field-sizing: content;
+}
+.app-shell .page-bar .page-menu-trigger.labeled {
+  width: auto;
+  padding: 0 10px 0 8px;
+}
+.app-shell .entity-toolbar {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.app-shell .entity-toolbar button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: var(--control-h);
+  margin: 0;
+  padding: 0 10px;
+  font-size: 12.5px;
+  border-radius: var(--radius-sm);
+}
+.app-shell .entity-toolbar .add-entity-button {
+  flex: 1;
+  box-shadow: none;
+}
+.app-shell .entity-toolbar .add-folder-button {
+  background: var(--bg-surface-alt);
+  border: 1px solid var(--border-soft);
+  color: var(--text-secondary);
+}
+.app-shell .entity-toolbar .add-folder-button:hover {
+  background: var(--bg-input-hover);
+  color: var(--text-primary);
+}
+.app-shell .page-bar .page-menu-popover .page-menu-item {
+  justify-content: flex-start;
+  width: 100%;
+  min-width: 210px;
+}
+.pages-manager-close {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  border: 1px solid transparent;
+  color: var(--text-muted);
+}
+.pages-manager-close:hover {
+  background: var(--bg-input-hover);
+  color: var(--text-primary);
+}
+
+/* Current page in the Pages Manager: accent ring + "You are here" badge. */
+.pages-manager-thumb.current {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+  position: relative;
+}
+.pages-manager-current-badge {
+  z-index: 2;
+  content: "Current";
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  pointer-events: none;
+}
+
+/* ---------- Page toolbar lives in the top bar ---------- */
+.app-topbar .crumbs {
+  flex: 0 1 auto;
+}
+.app-shell .app-topbar .page-bar {
+  flex: 1;
+  flex-wrap: nowrap;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  max-width: none;
+  background: none;
+  border: none;
+  box-shadow: none;
+  border-left: 1px solid var(--border-soft);
+  padding-left: 10px;
+  border-radius: 0;
+}
+.app-topbar .page-bar .new-page-form {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  z-index: 25;
+  padding: 12px;
+  background: var(--bg-surface);
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+  animation: ui-pop var(--dur-fast) var(--ease) both;
+}
+/* Export/save messages show as a small toast instead of crowding the bar. */
+.page-bar-status {
+  position: fixed;
+  left: 50%;
+  bottom: 18px;
+  transform: translateX(-50%);
+  z-index: 35;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.page-bar-status:empty {
+  display: none;
+}
+.page-bar-status > * {
+  animation: ui-pop var(--dur) var(--ease) both;
+}
+.page-bar-status .pdf-status {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-soft);
+  border-radius: 999px;
+  padding: 7px 14px;
+  box-shadow: var(--shadow-lg);
+}
+.app-shell .page-bar-status button.pdf-open-button {
+  height: 30px;
+  border-radius: 999px;
+  background-color: var(--accent);
+  color: #fff;
+  padding: 0 14px;
+}
+.app-shell .main {
+  padding-top: 22px;
+}
+.translate-ask-modal {
+  width: 420px;
+}
+
+/* ---------- Pages grid: selection + translate ---------- */
+.pages-manager-header {
+  gap: 10px;
+}
+.pages-manager-header .pages-manager-selectall {
+  margin-left: auto;
+}
+.pages-manager-thumb {
+  border-width: 1.5px;
+  border-color: var(--border-soft);
+  background: var(--bg-surface-alt);
+  border-radius: var(--radius-lg);
+  transition: border-color var(--dur-fast), box-shadow var(--dur-fast), transform var(--dur-fast) var(--ease);
+}
+.pages-manager-thumb:hover {
+  border-color: var(--border);
+}
+.pages-manager-thumb.selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.pages-manager-thumb.selected .pages-manager-thumb-image {
+  transform: scale(0.94);
+}
+.pages-manager-thumb-image {
+  transition: transform var(--dur) var(--ease);
+}
+.pages-manager-check {
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  z-index: 3;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: grid;
+  place-items: center;
+  border-radius: 6px;
+  border: 1.5px solid rgba(255, 255, 255, 0.85);
+  background: rgba(10, 10, 14, 0.45);
+  color: #fff;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity var(--dur-fast), background var(--dur-fast);
+  backdrop-filter: blur(2px);
+}
+.pages-manager-thumb:hover .pages-manager-check,
+.pages-manager-check.on,
+.pages-manager-grid:has(.pages-manager-thumb.selected) .pages-manager-check {
+  opacity: 1;
+}
+.pages-manager-check.on {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.pages-manager-check.inline {
+  position: static;
+  opacity: 1;
+  width: 16px;
+  height: 16px;
+  border-radius: 4px;
+  border-color: var(--text-faint);
+  background: transparent;
+  backdrop-filter: none;
+}
+.pages-manager-check.inline.on {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.pages-manager-current-badge {
+  top: 12px;
+  left: 12px;
+}
+.pages-manager-thumb-label {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+}
+.pages-manager-lang {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.pages-manager-thumb-text {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  right: 10px;
+  aspect-ratio: 5 / 7;
+  padding: 14px 10px;
+  overflow: hidden;
+  color: #333;
+  font-size: 7px;
+  line-height: 1.35;
+  text-align: center;
+  pointer-events: none;
+  mask-image: linear-gradient(#000 75%, transparent);
+}
+.pages-manager-footer {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-top: 12px;
+  margin-top: 4px;
+  border-top: 1px solid var(--border-soft);
+}
+.pages-manager-footnote {
+  flex: 1;
+  color: var(--text-muted);
+  font-size: 12.5px;
+}
+.pages-manager-selbar {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  animation: ui-pop var(--dur-fast) var(--ease) both;
+}
+.pages-manager-selcount {
+  font-weight: 600;
+}
+.pages-manager-selgap {
+  flex: 1;
+}
+.pages-manager-selbar select {
+  height: var(--control-h);
+  min-width: 170px;
+}
