@@ -79,13 +79,16 @@ export function describeReferencedEntities({ characters = [], places = [], objec
   return parts;
 }
 
-// hasLastPageThumbnail/hasPreviousPanelImage/hasPoseSketch: the caller (see index.js's
-// /generate route) always appends these, when present, in this fixed order — last-page
-// thumbnail, then previous-panel image, then the pose sketch — after every
-// entity/continuity image already pushed by describeReferencedEntities. Described here
-// by exact trailing position (LAST, SECOND-TO-LAST, ...) rather than generically, since
-// these are the only optional trailing images to account for.
-const TRAILING_ORDINALS = ["LAST", "SECOND-TO-LAST", "THIRD-TO-LAST"];
+// Optional trailing reference images: the caller (see index.js's /generate route) always
+// appends these, when present, in this fixed order — last-page capture (or the older
+// panel-grid thumbnail), current-page capture, previous-panel image, this panel's current
+// image, then the pose sketch — after every entity/continuity image already pushed by
+// describeReferencedEntities. Each is described by its exact position counted from the
+// end (LAST, SECOND-TO-LAST, ...), since these are the only optional trailing images.
+const TRAILING_ORDINALS = ["LAST", "SECOND-TO-LAST", "THIRD-TO-LAST", "FOURTH-TO-LAST", "FIFTH-TO-LAST"];
+
+const NO_COPY_PAGE =
+  "It is context only, not a layout to copy: do not reproduce its panel grid, borders, speech bubbles, captions, sound effects, or any lettering in your output — draw a single clean panel with no text in it.";
 
 export function buildPrompt({
   sceneDescription,
@@ -95,30 +98,66 @@ export function buildPrompt({
   references = [],
   continuityPanels = [],
   stylePreset,
+  hasLastPageCapture = false,
   hasLastPageThumbnail = false,
+  lastPageDialogue = [],
+  hasCurrentPageCapture = false,
+  currentPageDialogue = [],
+  panelNumber = 0,
   hasPreviousPanelImage = false,
+  hasCurrentImage = false,
   hasPoseSketch = false,
 }) {
   const parts = [sceneDescription?.trim() || "A manga panel."];
   parts.push(...describeReferencedEntities({ characters, places, objects, references, continuityPanels }));
-  // Position counted from the end: each optional image that comes AFTER a given one
-  // pushes it one further from LAST.
-  const lastPageOrdinal = TRAILING_ORDINALS[(hasPreviousPanelImage ? 1 : 0) + (hasPoseSketch ? 1 : 0)];
-  const previousPanelOrdinal = TRAILING_ORDINALS[hasPoseSketch ? 1 : 0];
-  if (hasLastPageThumbnail) {
-    parts.push(
-      `The ${lastPageOrdinal} attached reference image is a small composite of every panel on the PREVIOUS page, for overall scene/environment continuity — matching things like the setting, lighting, and where characters/objects are positioned when the new scene follows on from it. It is just visual context, not a layout to copy: do not reproduce its grid of panels, borders, or composition in your output.`
+
+  const trailing = [];
+  if (hasLastPageCapture) {
+    trailing.push(
+      (o) =>
+        `The ${o} attached reference image is the PREVIOUS page of this manga exactly as the reader sees it — its panels, art, and speech bubbles. Use it to understand what just happened in the story, and for continuity of the setting, lighting, characters' appearance and clothing, and where characters/objects are positioned. ${NO_COPY_PAGE}`
+    );
+  } else if (hasLastPageThumbnail) {
+    trailing.push(
+      (o) =>
+        `The ${o} attached reference image is a small composite of every panel on the PREVIOUS page, for overall scene/environment continuity — matching things like the setting, lighting, and where characters/objects are positioned when the new scene follows on from it. It is just visual context, not a layout to copy: do not reproduce its grid of panels, borders, or composition in your output.`
+    );
+  }
+  if (hasCurrentPageCapture) {
+    const where = panelNumber > 0 ? `the panel being drawn now is Panel ${panelNumber} on it` : "the panel being drawn now is one of its panels";
+    trailing.push(
+      (o) =>
+        `The ${o} attached reference image is the CURRENT page this panel belongs to, as it looks right now — ${where} (whatever that slot shows at the moment will be replaced). Use it so this panel fits the page: consistent characters, setting, lighting, and story flow with the panels around it. ${NO_COPY_PAGE}`
     );
   }
   if (hasPreviousPanelImage) {
-    parts.push(
-      `The ${previousPanelOrdinal} attached reference image is the panel that comes IMMEDIATELY BEFORE this one in the story, for shot-to-shot continuity — keep the same characters' appearance and clothing, the same setting, lighting, and props, and have this panel follow on naturally from that moment. It is context only, not an image to copy: compose this panel fresh according to its own description rather than reproducing that panel's framing.`
+    trailing.push(
+      (o) =>
+        `The ${o} attached reference image is the panel that comes IMMEDIATELY BEFORE this one in the story, for shot-to-shot continuity — keep the same characters' appearance and clothing, the same setting, lighting, and props, and have this panel follow on naturally from that moment. It is context only, not an image to copy: compose this panel fresh according to its own description rather than reproducing that panel's framing.`
+    );
+  }
+  if (hasCurrentImage) {
+    trailing.push(
+      (o) =>
+        `The ${o} attached reference image is this panel's CURRENT image. Use it as the starting point: keep its composition, characters, setting, and style, and change only what this panel's description calls for.`
     );
   }
   if (hasPoseSketch) {
-    parts.push(
-      "The LAST attached reference image is a simple hand-drawn stick-figure sketch showing the desired body pose/motion for the main character in this scene — match that pose and body positioning as closely as possible. Do NOT draw, keep, or reference the stick figure itself; render a normal fully-drawn character in that pose."
+    trailing.push(
+      (o) =>
+        `The ${o} attached reference image is a simple hand-drawn stick-figure sketch showing the desired body pose/motion for the main character in this scene — match that pose and body positioning as closely as possible. Do NOT draw, keep, or reference the stick figure itself; render a normal fully-drawn character in that pose.`
     );
+  }
+  trailing.forEach((describe, i) => parts.push(describe(TRAILING_ORDINALS[trailing.length - 1 - i])));
+
+  if (lastPageDialogue.length) {
+    parts.push(`Dialogue on the previous page, in reading order — ${lastPageDialogue.join("; ")}.`);
+  }
+  if (currentPageDialogue.length) {
+    parts.push(`Dialogue on the current page, in reading order — ${currentPageDialogue.join("; ")}.`);
+  }
+  if (lastPageDialogue.length || currentPageDialogue.length) {
+    parts.push("That dialogue is story context only — do not write any of it into the image.");
   }
   parts.push(STYLE_SUFFIX[stylePreset] || STYLE_SUFFIX.manga_bw);
   return parts.join(" ");

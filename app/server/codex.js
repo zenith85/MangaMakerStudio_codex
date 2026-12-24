@@ -3,6 +3,7 @@ import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
 import { nanoid } from "nanoid";
+import { spawn } from "node:child_process";
 import { runInProjectTerminal, interruptProjectTerminal } from "./terminal.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -171,9 +172,44 @@ async function generateImageViaCodexLocked(projectId, outputPath, prompt, refere
 // PTY has no clean "done" signal to hook a return value onto. Codex is asked to write a
 // JSON array (same order, same length) to a scratch file rather than just printing to
 // the terminal, since nothing here parses the terminal's own output stream.
+// Translations run `codex exec` as its own child process instead of typing it into the
+// shared project terminal: a terminal left in a bad state (a half-typed line, an
+// interactive program, a previous run still going) silently swallowed the command, so
+// a page could hang for the full timeout and never translate. A child process also
+// needs no lock (it doesn't touch the shared image folder), so the chapter-wide switch
+// really does translate several pages at once.
 export async function translateTextsViaCodex(projectId, texts, targetLanguageName) {
   if (texts.length === 0) return [];
-  return withCodexLock(() => translateTextsViaCodexLocked(projectId, texts, targetLanguageName));
+  return translateTextsViaCodexLocked(projectId, texts, targetLanguageName);
+}
+
+function runCodexExec(cwd, prompt, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      "codex",
+      ["exec", "--skip-git-repo-check", "--sandbox", "workspace-write", "--cd", cwd, prompt],
+      { cwd, stdio: ["ignore", "pipe", "pipe"] }
+    );
+    let tail = "";
+    const keep = (d) => {
+      tail = (tail + d.toString()).slice(-2000);
+    };
+    child.stdout.on("data", keep);
+    child.stderr.on("data", keep);
+    const timer = setTimeout(() => {
+      child.kill("SIGTERM");
+      reject(new CodexError("codex exec did not produce a translation file in time"));
+    }, timeoutMs);
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      reject(new CodexError(`could not start codex: ${err.message}`));
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (code === 0) resolve();
+      else reject(new CodexError(`codex exec failed (exit ${code}): ${tail.trim().split("\n").slice(-3).join(" ")}`));
+    });
+  });
 }
 
 async function translateTextsViaCodexLocked(projectId, texts, targetLanguageName) {
@@ -195,27 +231,9 @@ async function translateTextsViaCodexLocked(projectId, texts, targetLanguageName
       `order, containing ONLY the translated strings as plain JSON strings (no extra keys, no ` +
       `commentary, no markdown code fences) to ${outputPath}. Reply with only the absolute file path.`;
 
-    const command = [
-      "codex",
-      "exec",
-      "--skip-git-repo-check",
-      "--sandbox",
-      "workspace-write",
-      "--cd",
-      shellQuote(projectDir),
-      shellQuote(fullPrompt),
-    ].join(" ");
-
-    runInProjectTerminal(projectId, command);
-
-    const deadline = startedAtMs + CODEX_TIMEOUT_MS;
-    while (Date.now() < deadline) {
-      if (fs.existsSync(outputPath) && fs.statSync(outputPath).mtimeMs >= startedAtMs) break;
-      await sleep(POLL_INTERVAL_MS);
-    }
+    await runCodexExec(projectDir, fullPrompt, CODEX_TIMEOUT_MS);
     if (!fs.existsSync(outputPath) || fs.statSync(outputPath).mtimeMs < startedAtMs) {
-      interruptProjectTerminal(projectId);
-      throw new CodexError("codex exec did not produce a translation file in time");
+      throw new CodexError("codex exec finished without writing the translation file");
     }
 
     let parsed;

@@ -24,6 +24,8 @@ import {
   entityImageUrl,
   entityImagePath,
   listPages,
+  ensureChapters,
+  saveProject,
   savePages,
   savePanelImage,
   loadPanelImage,
@@ -174,6 +176,32 @@ async function drawMarkers(imageBuffer, markers) {
 const app = express();
 app.use(cors());
 app.use(express.json({ limit: "20mb" }));
+// Small cached thumbnails for overview grids (Pages Manager): /projects/<...>/image.png?thumb=320
+// serves a resized JPEG instead of the full-size PNG (often >1 MB each). Cached on disk,
+// keyed by path + width + the source file's mtime, so a regenerated image gets a fresh thumb.
+const THUMB_CACHE_DIR = path.join(__dirname, ".thumb-cache");
+app.get("/projects/*", async (req, res, next) => {
+  const width = Number.parseInt(req.query.thumb, 10);
+  if (!width) return next();
+  const w = Math.min(800, Math.max(32, width));
+  const rel = decodeURIComponent(req.path.slice("/projects/".length));
+  const src = path.resolve(PROJECTS_DIR, rel);
+  if (!src.startsWith(PROJECTS_DIR + path.sep) || !/\.(png|jpe?g|webp)$/i.test(src)) return next();
+  try {
+    const stat = await fs.promises.stat(src);
+    const key = `${rel.replace(/[^\w.-]+/g, "_")}.${w}.${Math.round(stat.mtimeMs)}.jpg`;
+    const cached = path.join(THUMB_CACHE_DIR, key);
+    if (!fs.existsSync(cached)) {
+      await fs.promises.mkdir(THUMB_CACHE_DIR, { recursive: true });
+      const buf = await sharp(src).resize({ width: w, withoutEnlargement: true }).flatten({ background: "#ffffff" }).jpeg({ quality: 78 }).toBuffer();
+      await fs.promises.writeFile(cached, buf);
+    }
+    res.set("Cache-Control", "public, max-age=86400");
+    res.type("image/jpeg").sendFile(cached);
+  } catch {
+    next();
+  }
+});
 app.use("/projects", express.static(PROJECTS_DIR)); // serves .../<projectId>/<kind>/<entityId>/image.png directly
 app.use("/book-projects", express.static(BOOK_PROJECTS_DIR)); // serves .../<projectId>/book-images/<imageId>.png
 app.use("/site-projects", express.static(SITE_PROJECTS_DIR)); // serves .../<projectId>/site-assets/<assetId>
@@ -467,17 +495,73 @@ for (const kind of GENERATABLE_KINDS) {
 // ---------- Pages (project-scoped) ----------
 
 app.get("/api/projects/:projectId/pages", (req, res) => {
+  ensureChapters(req.params.projectId);
   res.json(listPages(req.params.projectId).map((pg) => withPageImages(req.params.projectId, pg)));
+});
+
+// ---------- Chapters ----------
+app.get("/api/projects/:projectId/chapters", (req, res) => {
+  const { projectId } = req.params;
+  const chapters = ensureChapters(projectId);
+  const pages = listPages(projectId).map((pg) => withPageImages(projectId, pg));
+  res.json(
+    chapters.map((c) => {
+      const own = pages.filter((p) => p.chapterId === c.id);
+      const first = own[0];
+      const cover = first && [...first.panels, ...(first.floatingPanels || [])].find((p) => p.imageUrl);
+      return { ...c, pageCount: own.length, coverUrl: cover?.imageUrl || null };
+    })
+  );
+});
+
+app.post("/api/projects/:projectId/chapters", (req, res) => {
+  const { projectId } = req.params;
+  const chapters = ensureChapters(projectId);
+  const project = getProject(projectId);
+  const title = (req.body.title || "").trim() || `Chapter ${chapters.length + 1}`;
+  const chapter = { id: nanoid(10), title, createdAt: Date.now() };
+  project.chapters = [...chapters, chapter];
+  saveProject(projectId, project);
+  res.json({ ...chapter, pageCount: 0, coverUrl: null });
+});
+
+app.patch("/api/projects/:projectId/chapters/:chapterId", (req, res) => {
+  const { projectId, chapterId } = req.params;
+  ensureChapters(projectId);
+  const project = getProject(projectId);
+  const chapter = project.chapters.find((c) => c.id === chapterId);
+  if (!chapter) return res.status(404).json({ error: "chapter not found" });
+  if (typeof req.body.title === "string" && req.body.title.trim()) chapter.title = req.body.title.trim();
+  saveProject(projectId, project);
+  res.json(chapter);
+});
+
+// Only an empty chapter can be deleted (its pages would otherwise be lost), and a
+// project always keeps at least one chapter.
+app.delete("/api/projects/:projectId/chapters/:chapterId", (req, res) => {
+  const { projectId, chapterId } = req.params;
+  ensureChapters(projectId);
+  const project = getProject(projectId);
+  if (project.chapters.length <= 1) return res.status(400).json({ error: "a project needs at least one chapter" });
+  if (listPages(projectId).some((p) => p.chapterId === chapterId)) {
+    return res.status(400).json({ error: "move or delete this chapter's pages first" });
+  }
+  project.chapters = project.chapters.filter((c) => c.id !== chapterId);
+  saveProject(projectId, project);
+  res.json({ ok: true });
 });
 
 app.post("/api/projects/:projectId/pages", (req, res) => {
   // panelCount comes from the frontend's layout template (see LAYOUTS in App.jsx) —
   // the backend doesn't need its own copy of every layout's panel count, just the count.
   const { title, layout = "grid-2x2", stylePreset = "manga_bw", panelCount = 4 } = req.body;
+  const chapters = ensureChapters(req.params.projectId);
+  const chapterId = chapters.some((c) => c.id === req.body.chapterId) ? req.body.chapterId : chapters[0]?.id;
 
   const page = {
     id: nanoid(10),
     title: title?.trim() || "Untitled page",
+    chapterId,
     layout,
     stylePreset,
     panels: Array.from({ length: panelCount }, (_, i) => ({
@@ -495,7 +579,10 @@ app.post("/api/projects/:projectId/pages", (req, res) => {
   };
 
   const pages = listPages(req.params.projectId);
-  pages.push(page);
+  // Right after the last page of its own chapter, so book order stays chapter by chapter.
+  let at = -1;
+  pages.forEach((p, i) => { if (p.chapterId === chapterId) at = i; });
+  pages.splice(at < 0 ? pages.length : at + 1, 0, page);
   savePages(req.params.projectId, pages);
   res.json(withPageImages(req.params.projectId, page));
 });
@@ -525,7 +612,13 @@ app.post("/api/projects/:projectId/pages/reorder", (req, res) => {
   const reordered = pageIds.map((id) => byId.get(id));
   if (reordered.some((p) => !p)) return res.status(400).json({ error: "unknown page id" });
 
-  reordered.forEach((p, i) => { p.title = String(i + 1); });
+  // Numbered within each chapter: every chapter starts again at page 1.
+  const counters = new Map();
+  reordered.forEach((p) => {
+    const n = (counters.get(p.chapterId) || 0) + 1;
+    counters.set(p.chapterId, n);
+    p.title = String(n);
+  });
   savePages(projectId, reordered);
   res.json(reordered.map((p) => withPageImages(projectId, p)));
 });
@@ -681,6 +774,12 @@ app.patch("/api/projects/:projectId/pages/:pageId", (req, res) => {
   // with no `layout`, and shouldn't touch it or panelCount.
   if (gridColumns !== undefined) page.gridColumns = gridColumns;
   if (gridRows !== undefined) page.gridRows = gridRows;
+  // Panel links (see PageLinks.jsx): [{ id, a, b }] pairs of panel ids on this page.
+  if (Array.isArray(req.body.links)) {
+    page.links = req.body.links
+      .filter((l) => l && typeof l.id === "string" && typeof l.a === "string" && typeof l.b === "string" && l.a !== l.b)
+      .map(({ id, a, b }) => ({ id, a, b }));
+  }
   if (panelCount != null && panelCount !== page.panels.length) {
     if (panelCount < page.panels.length) {
       for (const removed of page.panels.slice(panelCount)) deletePanelImage(projectId, pageId, removed.id);
@@ -715,6 +814,7 @@ app.post("/api/projects/:projectId/pages/:pageId/translate", async (req, res) =>
   try {
     const { projectId, pageId } = req.params;
     const targetLang = req.body?.targetLang || "ko";
+    const force = !!req.body?.force; // retranslate even bubbles that already have one
     const languageName = TRANSLATE_LANGUAGE_NAMES[targetLang];
     if (!languageName) return res.status(400).json({ error: `unsupported target language: ${targetLang}` });
 
@@ -727,7 +827,7 @@ app.post("/api/projects/:projectId/pages/:pageId/translate", async (req, res) =>
     for (const panel of allPanels) {
       for (const bubble of panel.bubbles || []) {
         const text = (bubble.text || "").trim();
-        if (!text || bubble.translations?.[targetLang]) continue;
+        if (!text || (!force && bubble.translations?.[targetLang])) continue;
         pendingBubbles.push(bubble);
       }
     }
@@ -743,9 +843,23 @@ app.post("/api/projects/:projectId/pages/:pageId/translate", async (req, res) =>
       });
     }
 
-    page.language = targetLang;
-    savePages(projectId, pages);
-    res.json(withPageImages(projectId, page));
+    // Re-read before saving: the Codex call can take a while, and other pages (the
+    // chapter-wide language switch translates several in parallel) may have been saved
+    // meanwhile. Saving the stale array would wipe those out. Copy translations onto the
+    // fresh page by bubble id.
+    const byId = new Map(pendingBubbles.map((b) => [b.id, b.translations]));
+    const freshPages = listPages(projectId);
+    const freshPage = freshPages.find((p) => p.id === pageId);
+    if (!freshPage) return res.status(404).json({ error: "page not found" });
+    for (const panel of [...freshPage.panels, ...(freshPage.floatingPanels || [])]) {
+      for (const bubble of panel.bubbles || []) {
+        const t = byId.get(bubble.id);
+        if (t && (force || !bubble.translations?.[targetLang])) bubble.translations = { ...(bubble.translations || {}), [targetLang]: t[targetLang] };
+      }
+    }
+    freshPage.language = targetLang;
+    savePages(projectId, freshPages);
+    res.json(withPageImages(projectId, freshPage));
   } catch (err) {
     console.error(err);
     if (err instanceof CodexError) return res.status(502).json({ error: err.message, code: "CODEX_ERROR" });
@@ -881,7 +995,7 @@ app.post("/api/projects/:projectId/pages/:pageId/pdf", upload.single("pdf"), (re
 
   const dir = path.join(PROJECTS_DIR, projectId, "pages");
   fs.mkdirSync(dir, { recursive: true });
-  const filename = `${slugifyTitle(page.title)}.pdf`;
+  const filename = `${slugifyTitle(req.body?.suffix ? `${req.body.suffix} ${page.title}` : page.title)}.pdf`;
   fs.writeFileSync(path.join(dir, filename), req.file.buffer);
   res.json({ ok: true, filename });
 });
@@ -895,7 +1009,7 @@ app.post("/api/projects/:projectId/pdf", upload.single("pdf"), (req, res) => {
   if (!project) return res.status(404).json({ error: "project not found" });
   if (!req.file) return res.status(400).json({ error: "pdf is required" });
 
-  const filename = `${slugifyTitle(project.name)}.pdf`;
+  const filename = `${slugifyTitle(req.body?.suffix ? `${project.name} ${req.body.suffix}` : project.name)}.pdf`;
   fs.writeFileSync(path.join(PROJECTS_DIR, projectId, filename), req.file.buffer);
   res.json({ ok: true, filename });
 });
@@ -917,7 +1031,7 @@ app.post("/api/projects/:projectId/pages/:pageId/cbz", upload.single("cbz"), (re
 
   const dir = path.join(PROJECTS_DIR, projectId, "pages");
   fs.mkdirSync(dir, { recursive: true });
-  const filename = `${slugifyTitle(page.title)}.cbz`;
+  const filename = `${slugifyTitle(req.body?.suffix ? `${req.body.suffix} ${page.title}` : page.title)}.cbz`;
   fs.writeFileSync(path.join(dir, filename), req.file.buffer);
   res.json({ ok: true, filename });
 });
@@ -928,7 +1042,7 @@ app.post("/api/projects/:projectId/cbz", upload.single("cbz"), (req, res) => {
   if (!project) return res.status(404).json({ error: "project not found" });
   if (!req.file) return res.status(400).json({ error: "cbz is required" });
 
-  const filename = `${slugifyTitle(project.name)}.cbz`;
+  const filename = `${slugifyTitle(req.body?.suffix ? `${project.name} ${req.body.suffix}` : project.name)}.cbz`;
   fs.writeFileSync(path.join(PROJECTS_DIR, projectId, filename), req.file.buffer);
   res.json({ ok: true, filename });
 });
@@ -944,7 +1058,7 @@ app.post("/api/projects/:projectId/epub", upload.single("epub"), (req, res) => {
   if (!project) return res.status(404).json({ error: "project not found" });
   if (!req.file) return res.status(400).json({ error: "epub is required" });
 
-  const filename = `${slugifyTitle(project.name)}.epub`;
+  const filename = `${slugifyTitle(req.body?.suffix ? `${project.name} ${req.body.suffix}` : project.name)}.epub`;
   fs.writeFileSync(path.join(PROJECTS_DIR, projectId, filename), req.file.buffer);
   res.json({ ok: true, filename });
 });
@@ -984,6 +1098,25 @@ app.post("/api/projects/:projectId/open-file", (req, res) => {
   res.json({ ok: true, path: filePath });
 });
 
+// A page's dialogue as plain text, in reading order — grid panels in order, then
+// floating panels, and within a panel top-to-bottom then left-to-right. Sent alongside
+// the page capture so Codex reads the dialogue reliably instead of squinting at the
+// lettering. Uses whatever language the page currently displays.
+function pageDialogue(pg) {
+  const lang = pg.language && pg.language !== "en" ? pg.language : null;
+  const panels = [...(pg.panels || []), ...(pg.floatingPanels || [])];
+  return panels
+    .map((pn, i) => {
+      const lines = [...(pn.bubbles || [])]
+        .sort((a, b) => a.y - b.y || a.x - b.x)
+        .map((b) => ((lang && b.translations?.[lang]) || b.text || "").replace(/\s+/g, " ").trim())
+        .filter(Boolean);
+      const label = i < (pg.panels || []).length ? `Panel ${i + 1}` : `Floating panel ${i - pg.panels.length + 1}`;
+      return lines.length ? `${label}: ${lines.map((l) => `"${l}"`).join(" ")}` : null;
+    })
+    .filter(Boolean);
+}
+
 app.post("/api/projects/:projectId/pages/:pageId/panels/:panelId/generate", async (req, res) => {
   try {
     const { projectId, pageId, panelId } = req.params;
@@ -993,7 +1126,16 @@ app.post("/api/projects/:projectId/pages/:pageId/panels/:panelId/generate", asyn
     // poseSketch/lastPageId/previousPanel are one-shot inputs for THIS generation only —
     // pulled out before the Object.assign below (which persists everything else in the
     // body, e.g. sceneDoc), since none belong permanently on the panel itself.
-    const { poseSketch, lastPageId, previousPanel, ...panelPatch } = req.body;
+    const {
+      poseSketch,
+      lastPageId,
+      lastPageImage,
+      referenceCurrentPage,
+      currentPageImage,
+      referenceCurrentImage,
+      previousPanel,
+      ...panelPatch
+    } = req.body;
     Object.assign(panel, panelPatch); // sceneDoc
     savePages(projectId, pages);
 
@@ -1028,7 +1170,18 @@ app.post("/api/projects/:projectId/pages/:pageId/panels/:panelId/generate", asyn
     // panel on the given page, for loose scene/environment continuity. null if the
     // frontend didn't ask for one (toggle off, or there's no previous page) or that
     // page has no panel images yet to composite.
-    const lastPageThumbnail = lastPageId ? await composePageThumbnail(projectId, lastPageId) : null;
+    // Prefer the frontend's capture of the page as the reader sees it (layout, art and
+    // speech bubbles — see App's capturePage); the old panel-grid composite is only a
+    // fallback if that capture is missing.
+    const lastPageCapture = lastPageId ? decodeDataUrl(lastPageImage) : null;
+    const lastPageThumbnail =
+      lastPageId && !lastPageCapture ? await composePageThumbnail(projectId, lastPageId) : null;
+    const lastPage = lastPageId ? pages.find((pg) => pg.id === lastPageId) : null;
+    // "Reference current page" — the page this panel is on, as it looks now.
+    const currentPageCapture = referenceCurrentPage ? decodeDataUrl(currentPageImage) : null;
+    // "Reference current image" — this panel's own existing image, read BEFORE the new
+    // generation overwrites it below.
+    const currentImage = referenceCurrentImage ? loadPanelImage(projectId, pageId, panel.id) : null;
     // "Reference previous panel" (same Scene tab) — the image of the panel right before
     // this one, for tighter shot-to-shot continuity than the whole-page composite. null
     // if not asked for, or that panel has no image yet.
@@ -1046,8 +1199,11 @@ app.post("/api/projects/:projectId/pages/:pageId/panels/:panelId/generate", asyn
       // Always in this order, always LAST(-ish) — see buildPrompt's hasLastPageThumbnail/
       // hasPreviousPanelImage/hasPoseSketch notes, which describe these by exact trailing
       // position.
+      ...(lastPageCapture ? [lastPageCapture] : []),
       ...(lastPageThumbnail ? [lastPageThumbnail] : []),
+      ...(currentPageCapture ? [currentPageCapture] : []),
       ...(previousPanelImage ? [previousPanelImage] : []),
+      ...(currentImage ? [currentImage] : []),
       ...(poseSketchBuffer ? [poseSketchBuffer] : []),
     ];
 
@@ -1059,8 +1215,14 @@ app.post("/api/projects/:projectId/pages/:pageId/panels/:panelId/generate", asyn
       references,
       continuityPanels,
       stylePreset: page.stylePreset,
+      hasLastPageCapture: !!lastPageCapture,
       hasLastPageThumbnail: !!lastPageThumbnail,
+      lastPageDialogue: lastPage && (lastPageCapture || lastPageThumbnail) ? pageDialogue(lastPage) : [],
+      hasCurrentPageCapture: !!currentPageCapture,
+      currentPageDialogue: currentPageCapture ? pageDialogue(page) : [],
+      panelNumber: page.panels.findIndex((p) => p.id === panel.id) + 1,
       hasPreviousPanelImage: !!previousPanelImage,
+      hasCurrentImage: !!currentImage,
       hasPoseSketch: !!poseSketchBuffer,
     });
 

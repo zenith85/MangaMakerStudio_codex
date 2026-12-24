@@ -10,6 +10,9 @@ app/web/public/downloads/
 # grows large, and isn't something we want in version control.
 app/server/projects/
 
+# Resized thumbnails for the Pages Manager (regenerated on demand).
+app/server/.thumb-cache/
+
 # Same, for HTML Shorts Maker's book projects (see bookStore.js).
 app/server/book-projects/
 

@@ -46,6 +46,11 @@ export const api = {
   createFont: (projectId, formData) => req(`/projects/${projectId}/fonts`, { method: "POST", body: formData }),
   deleteFont: (projectId, fontId) => req(`/projects/${projectId}/fonts/${fontId}`, { method: "DELETE" }),
 
+  listChapters: (projectId) => req(`/projects/${projectId}/chapters`),
+  createChapter: (projectId, title) => req(`/projects/${projectId}/chapters`, { method: "POST", ...json({ title }) }),
+  renameChapter: (projectId, chapterId, title) =>
+    req(`/projects/${projectId}/chapters/${chapterId}`, { method: "PATCH", ...json({ title }) }),
+  deleteChapter: (projectId, chapterId) => req(`/projects/${projectId}/chapters/${chapterId}`, { method: "DELETE" }),
   listPages: (projectId) => req(`/projects/${projectId}/pages`),
   createPage: (projectId, body) => req(`/projects/${projectId}/pages`, { method: "POST", ...json(body) }),
   getPage: (projectId, id) => req(`/projects/${projectId}/pages/${id}`),
@@ -56,8 +61,8 @@ export const api = {
   deletePage: (projectId, pageId) => req(`/projects/${projectId}/pages/${pageId}`, { method: "DELETE" }),
   reorderPages: (projectId, pageIds) =>
     req(`/projects/${projectId}/pages/reorder`, { method: "POST", ...json({ pageIds }) }),
-  translatePage: (projectId, pageId, targetLang) =>
-    req(`/projects/${projectId}/pages/${pageId}/translate`, { method: "POST", ...json({ targetLang }) }),
+  translatePage: (projectId, pageId, targetLang, force = false) =>
+    req(`/projects/${projectId}/pages/${pageId}/translate`, { method: "POST", ...json({ targetLang, force }) }),
 
   updatePanel: (projectId, pageId, panelId, body) =>
     req(`/projects/${projectId}/pages/${pageId}/panels/${panelId}`, { method: "PATCH", ...json(body) }),

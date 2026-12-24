@@ -631,13 +631,28 @@ textarea {
   position: relative;
 }
 
-.page-menu-trigger {
+.page-bar .page-menu-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 34px;
   height: 34px;
   padding: 0;
-  font-size: 18px;
-  line-height: 1;
-  letter-spacing: -1px;
+  box-sizing: border-box;
+  line-height: 0;
+}
+
+.page-bar .page-menu-trigger:hover {
+  border-color: #4a5cff;
+  color: #4a5cff;
+}
+
+/* Same height as the square icon buttons next to them. */
+.page-bar > select {
+  height: 34px;
+  box-sizing: border-box;
+  padding-top: 0;
+  padding-bottom: 0;
 }
 
 .page-menu-popover {
@@ -1981,10 +1996,11 @@ button.primary:disabled {
 /* ---------- Pages Manager (drag-to-reorder, insert-between) ---------- */
 
 .pages-manager-modal {
-  width: 900px;
+  width: 1040px;
   max-width: 94vw;
-  max-height: 88vh;
-  overflow-y: auto;
+  height: 88vh;
+  display: flex;
+  flex-direction: column;
   text-align: left;
 }
 
@@ -1992,6 +2008,13 @@ button.primary:disabled {
   display: flex;
   align-items: center;
   justify-content: space-between;
+}
+
+.pages-manager-count {
+  margin-left: 8px;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--text-muted);
 }
 
 .pages-manager-close {
@@ -2003,25 +2026,41 @@ button.primary:disabled {
   border-radius: 6px;
 }
 
+/* Only the grid scrolls; header and Done stay put. */
+.pages-manager-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 6px -8px 14px;
+  padding: 10px 18px 18px;
+}
+
+.pages-manager-scroll.busy {
+  opacity: 0.6;
+  pointer-events: none;
+}
+
+/* Fixed-width columns: every card lines up in rows, with real space between rows and
+   room in the column gap for the hover "+" insert buttons. */
 .pages-manager-grid {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: stretch;
-  margin-top: 14px;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  column-gap: 14px;
+  row-gap: 12px;
+  align-items: start;
 }
 
 .pages-manager-thumb {
+  position: relative;
   display: flex;
   flex-direction: column;
-  align-items: center;
-  gap: 6px;
-  width: 110px;
+  align-items: stretch;
+  gap: 8px;
   padding: 8px;
   border: 2px solid var(--border);
   border-radius: 10px;
   background: var(--bg-input);
   cursor: grab;
-  font-family: inherit;
   font-size: 12px;
   color: var(--text-primary);
   text-align: center;
@@ -2029,6 +2068,7 @@ button.primary:disabled {
 
 .pages-manager-thumb:hover {
   border-color: #4a5cff;
+  z-index: 3; /* its + buttons sit in the gap, above the neighbouring card */
 }
 
 .pages-manager-thumb.current {
@@ -2037,32 +2077,60 @@ button.primary:disabled {
 }
 
 .pages-manager-thumb.dragging {
-  opacity: 0.4;
+  opacity: 0.35;
 }
 
-/* Grid container for the non-freeform layouts (gridTemplateAreas/Columns/Rows set
-   inline per page); freeform (diagonal) layouts ignore the grid and rely on each
-   .pages-manager-thumb-panel.freeform positioning itself absolutely instead. */
+/* Where a dropped page will land: a bar in the gap on that side of the card. */
+.pages-manager-thumb.drop-before::before,
+.pages-manager-thumb.drop-after::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 4px;
+  border-radius: 2px;
+  background: #4a5cff;
+  box-shadow: 0 0 8px rgba(74, 92, 255, 0.8);
+  pointer-events: none;
+}
+
+/* Offsets are from the padding edge (inside the 2px border), so the 14px column gap's
+   centre is 2 + 7 = 9px out. */
+.pages-manager-thumb.drop-before::before {
+  left: -11px;
+}
+
+.pages-manager-thumb.drop-after::after {
+  right: -11px;
+}
+
 .pages-manager-thumb-image {
   position: relative;
   width: 100%;
   aspect-ratio: 5 / 7;
-  border-radius: 6px;
+  border-radius: 4px;
   overflow: hidden;
-  background: var(--bg-canvas);
+  background: #fff;
   display: grid;
   gap: 2px;
+  padding: 2px;
+  box-sizing: border-box;
 }
 
 .pages-manager-thumb-panel {
   position: relative;
   overflow: hidden;
-  background: var(--bg-surface-alt);
-  border-radius: 1px;
+  background: #e4e4e8;
+  min-width: 0;
+  min-height: 0;
 }
 
 .pages-manager-thumb-panel.freeform {
   position: absolute;
+}
+
+.pages-manager-thumb-panel.floating {
+  outline: 1px solid #000;
 }
 
 .pages-manager-thumb-panel img {
@@ -2076,46 +2144,78 @@ button.primary:disabled {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  max-width: 100%;
+  font-weight: 600;
 }
 
-/* Sits between two thumbnails — a hover-revealed "+" normally, or an enlarged drop
-   target the moment a thumbnail is picked up for dragging (isDragActive). */
-.pages-manager-gap {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 20px;
-  align-self: stretch;
-}
-
-.pages-manager-gap.drag-active {
-  width: 28px;
-}
-
-.pages-manager-gap.drag-over {
-  background: var(--accent-tint-bg);
-  border-radius: 6px;
-}
-
-.pages-manager-gap-insert {
+/* Round "+" centered in the column gap beside a card. */
+.pages-manager-insert {
+  position: absolute;
+  top: calc(50% - 10px);
   width: 20px;
   height: 20px;
   padding: 0;
   border-radius: 50%;
-  border: 1px solid var(--border);
-  background: var(--bg-input);
+  border: 1px solid #4a5cff;
+  background: var(--bg-surface);
+  color: #4a5cff;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0;
+  transition: opacity 0.12s;
+  z-index: 2;
+}
+
+.pages-manager-insert.after {
+  right: -19px;
+}
+
+.pages-manager-insert.before {
+  left: -19px;
+}
+
+.pages-manager-thumb:hover .pages-manager-insert,
+.pages-manager-insert:hover,
+.pages-manager-insert:focus-visible {
+  opacity: 1;
+}
+
+.pages-manager-insert:hover {
+  background: #4a5cff;
+  color: #fff;
+}
+
+.pages-manager-add {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  align-self: stretch;
+  min-height: 200px;
+  border: 2px dashed var(--border);
+  border-radius: 10px;
+  background: none;
   color: var(--text-muted);
   font-size: 13px;
-  line-height: 1;
-  opacity: 0;
   cursor: pointer;
 }
 
-.pages-manager-gap:hover .pages-manager-gap-insert {
-  opacity: 1;
+.pages-manager-add span {
+  font-size: 28px;
+  line-height: 1;
+}
+
+.pages-manager-add:hover:not(:disabled) {
   border-color: #4a5cff;
   color: #4a5cff;
+}
+
+.pages-manager-busy {
+  margin-right: auto;
+  align-self: center;
+  font-size: 12px;
+  color: var(--text-muted);
 }
 
 .entity-modal-body {
@@ -2954,3 +3054,228 @@ button.primary:disabled {
 .theme-toggle.light .theme-toggle-knob {
   transform: translateX(20px);
 }
+
+/* Hidden stage for capturing a whole page (see App's capturePage) — rendered at the
+   normal page width behind everything, so html2canvas gets real layout to capture. */
+.page-capture-stage {
+  position: fixed;
+  left: 0;
+  top: 0;
+  width: 640px;
+  z-index: -1000;
+  pointer-events: none;
+}
+
+.pdf-quality-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 12px 0 16px;
+}
+.pdf-quality-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--bg-input);
+  color: var(--text-primary);
+  cursor: pointer;
+  text-align: left;
+}
+.pdf-quality-option span {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+.pdf-quality-option:hover,
+.pdf-quality-option.active {
+  border-color: #5b6cff;
+}
+
+/* Links between panels (PageLinks.jsx). Above grid panels and floating
+   panels alike — the routes never cross a panel, so nothing is covered. */
+.page-links {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 9;
+}
+
+.page-link-seg {
+  position: absolute;
+  background: #ffffff;
+}
+
+/* Black edges either side of the white core — keeps the link visible on white paper. */
+.page-link-seg.outline {
+  background: #000000;
+}
+
+.page-link-delete {
+  position: absolute;
+  width: 18px;
+  height: 18px;
+  margin: -9px 0 0 -9px;
+  padding: 0;
+  border-radius: 50%;
+  border: 1px solid #fff;
+  background: #e5484d;
+  color: #fff;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  pointer-events: auto;
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+}
+
+/* ---------- Chapter list (shown when a project is opened) ---------- */
+.chapter-list {
+  padding: 8px 4px;
+}
+
+.chapter-list-title {
+  margin: 0 0 18px;
+  font-size: 20px;
+}
+
+.chapter-list-title span {
+  margin-left: 8px;
+  font-size: 14px;
+  font-weight: 400;
+  color: var(--text-muted);
+}
+
+.chapter-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(170px, 200px));
+  gap: 18px;
+}
+
+.chapter-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  border: 2px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-input);
+  overflow: hidden;
+  cursor: pointer;
+  color: var(--text-primary);
+  text-align: left;
+  padding: 0;
+}
+
+.chapter-card:hover {
+  border-color: #4a5cff;
+}
+
+.chapter-card-cover {
+  aspect-ratio: 5 / 7;
+  background: #fff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #888;
+  font-size: 12px;
+}
+
+.chapter-card-cover img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.chapter-card-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+}
+
+.chapter-card-info span {
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.chapter-card-actions {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  display: flex;
+  gap: 4px;
+  opacity: 0;
+  transition: opacity 0.12s;
+}
+
+.chapter-card:hover .chapter-card-actions {
+  opacity: 1;
+}
+
+.chapter-card-actions button {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
+.chapter-card-new {
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-height: 260px;
+  border-style: dashed;
+  background: none;
+  color: var(--text-muted);
+  font-size: 14px;
+}
+
+.chapter-card-new span {
+  font-size: 34px;
+  line-height: 1;
+}
+
+.chapter-card-new:hover:not(:disabled) {
+  color: #4a5cff;
+}
+
+.page-bar > select.chapter-select {
+  font-weight: 600;
+}
+
+/* Layout/style chooser shown over the Pages Manager when inserting a page. */
+.pages-manager-modal { position: relative; }
+.pages-manager-insert-dialog {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  background: rgba(0, 0, 0, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: inherit;
+}
+.pages-manager-insert-card {
+  background: var(--bg-surface);
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  padding: 18px 20px;
+  width: min(560px, 90%);
+  max-height: 85%;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.pages-manager-insert-card h3 { margin: 0; font-size: 15px; }
+.pages-manager-insert-style { display: flex; align-items: center; gap: 10px; font-size: 13px; }
+.pages-manager-insert-style select { flex: 1; }
+.pages-manager-insert-card .modal-actions button.primary { width: auto; }
+.pages-manager-insert-card .layout-picker { grid-template-columns: repeat(auto-fill, 64px); gap: 8px; }
+.pages-manager-insert-card { width: min(520px, 90%); }

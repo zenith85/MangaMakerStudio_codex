@@ -299,6 +299,34 @@ export function savePages(projectId, pages) {
   writeJSON(path.join(projectDir(projectId), "pages.json"), pages);
 }
 
+// ---------- Chapters: project.json `chapters` = [{ id, title, createdAt }] ----------
+// Each page carries a `chapterId`. Projects from before chapters existed get a single
+// "Chapter 1" holding every page the first time chapters are looked at, so nothing is
+// ever left without a chapter.
+export function saveProject(projectId, project) {
+  writeJSON(path.join(projectDir(projectId), "project.json"), project);
+}
+
+export function ensureChapters(projectId) {
+  const project = getProject(projectId);
+  if (!project) return [];
+  if (!Array.isArray(project.chapters) || project.chapters.length === 0) {
+    project.chapters = [{ id: "chapter-1", title: "Chapter 1", createdAt: Date.now() }];
+    saveProject(projectId, project);
+  }
+  const valid = new Set(project.chapters.map((c) => c.id));
+  const pages = readJSON(path.join(projectDir(projectId), "pages.json")) || [];
+  let changed = false;
+  for (const page of pages) {
+    if (!valid.has(page.chapterId)) {
+      page.chapterId = project.chapters[0].id;
+      changed = true;
+    }
+  }
+  if (changed) savePages(projectId, pages);
+  return project.chapters;
+}
+
 // ---------- Panel images: ProjectName/pages/<pageId>/panels/<panelId>/image.png ----------
 // Mirrors the character/place/object folder convention above — a panel's own JSON data
 // (order, scene text, bubbles, crop/rotate/zoom) still lives in pages.json, but its

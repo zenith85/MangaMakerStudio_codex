@@ -82,7 +82,7 @@ export function renderAscendText(text, baseSize) {
         const size = ascendFontSize(baseSize, globalIndex);
         globalIndex += 1;
         return (
-          <span key={charIdx} style={{ fontSize: `${size}px` }}>
+          <span key={charIdx} style={{ fontSize: `calc(${size}px * var(--bubble-scale, 1))` }}>
             {ch === " " ? " " : ch}
           </span>
         );
@@ -634,7 +634,10 @@ export default function Bubble({ bubble, containerRef, editable, onChange, onDel
     <>
       <div
         className={`bubble${editable ? " editable" : ""}`}
-        style={outerStyle}
+        // Read-only bubbles let clicks fall through to the panel beneath. A bubble that
+        // covers a whole image-less panel otherwise swallows the click meant for the
+        // panel's placeholder, so that panel can never be selected (and edited).
+        style={editable ? outerStyle : { ...outerStyle, pointerEvents: "none" }}
         onPointerDown={editable && !editingText ? moveBody : undefined}
         onDoubleClick={editable ? () => setEditingText(true) : undefined}
       >
@@ -679,7 +682,7 @@ export default function Bubble({ bubble, containerRef, editable, onChange, onDel
               className="bubble-text-input"
               style={{
                 fontFamily: fontFamilyFor(bubble.font, customFonts),
-                fontSize: `${bubble.fontSize || DEFAULT_FONT_SIZE}px`,
+                fontSize: `calc(${bubble.fontSize || DEFAULT_FONT_SIZE}px * var(--bubble-scale, 1))`,
                 fontWeight: bubble.bold ? "bold" : undefined,
                 fontStyle: bubble.italic ? "italic" : undefined,
                 textDecoration: bubble.underline ? "underline" : undefined,
@@ -701,7 +704,7 @@ export default function Bubble({ bubble, containerRef, editable, onChange, onDel
               className={`bubble-text${noiseTextClass(bubble.shape) ? ` ${noiseTextClass(bubble.shape)}` : ""}`}
               style={{
                 fontFamily: fontFamilyFor(bubble.font, customFonts),
-                fontSize: `${bubble.fontSize || DEFAULT_FONT_SIZE}px`,
+                fontSize: `calc(${bubble.fontSize || DEFAULT_FONT_SIZE}px * var(--bubble-scale, 1))`,
                 fontWeight: bubble.bold ? "bold" : undefined,
                 fontStyle: bubble.italic ? "italic" : undefined,
                 textDecoration: bubble.underline ? "underline" : undefined,

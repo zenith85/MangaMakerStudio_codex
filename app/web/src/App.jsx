@@ -1,5 +1,6 @@
 import { uid } from "./uid.js";
-import { useEffect, useLayoutEffect, useState, useCallback, useRef, Fragment } from "react";
+import PageLinks from "./PageLinks.jsx";
+import { useEffect, useLayoutEffect, useState, useCallback, useRef, Fragment, memo, useMemo } from "react";
 import html2canvas from "html2canvas";
 import { jsPDF } from "jspdf";
 import JSZip from "jszip";
@@ -796,12 +797,29 @@ export default function App() {
   const [openFolderId, setOpenFolderId] = useState(null);
   const [customFonts, setCustomFonts] = useState([]); // project-scoped — uploaded once, usable by every bubble in it
   const [editingEntity, setEditingEntity] = useState(null); // { kind, entity } | { kind, entity: null } for "new"
-  const [pages, setPages] = useState([]);
+  // Every page of the project, in book order, across all chapters. `pages` (below) is
+  // just the open chapter's slice of it — almost everything page-related (page picker,
+  // arrows, Pages Manager, "export all") works on that slice.
+  const [allPages, setAllPages] = useState([]);
+  const [chapters, setChapters] = useState([]);
+  const [currentChapterId, setCurrentChapterId] = useState(null); // null = chapter list screen
+  const pages = useMemo(() => allPages.filter((p) => p.chapterId === currentChapterId), [allPages, currentChapterId]);
+  const currentChapter = chapters.find((c) => c.id === currentChapterId) || null;
   const [currentPage, setCurrentPage] = useState(null);
   const [selectedPanelId, setSelectedPanelId] = useState(null);
   const [showPagesManager, setShowPagesManager] = useState(false);
   const [showTerminal, setShowTerminal] = useState(false);
   const [pdfBusy, setPdfBusy] = useState(false);
+  const [pdfQuality, setPdfQualityState] = useState(() => {
+    const v = localStorage.getItem("pdfQuality");
+    return PDF_QUALITY[v] ? v : "high";
+  });
+  const setPdfQuality = (v) => {
+    setPdfQualityState(v);
+    localStorage.setItem("pdfQuality", v);
+  };
+  // Which PDF export is waiting for a quality choice: "page", "all", or null.
+  const [pdfAsk, setPdfAsk] = useState(null);
   const [pdfStatus, setPdfStatus] = useState("");
   const [pdfSavedPath, setPdfSavedPath] = useState(""); // relative to the project folder; lets the "Open" button find it
   const [cbzBusy, setCbzBusy] = useState(false);
@@ -813,6 +831,50 @@ export default function App() {
   const [translateBusy, setTranslateBusy] = useState(false);
   const [translateError, setTranslateError] = useState("");
   const pageCanvasRef = useRef(null);
+  // "Reference last page" / "Reference current page" (Scene tab) hand Codex a picture of
+  // a whole page exactly as the reader sees it — layout, art AND speech bubbles. The
+  // visible canvas can't be used for that: the panel being edited is selected there
+  // (edit handles would show up), and the previous page isn't mounted at all. So a
+  // second, hidden PageCanvas renders the requested page behind everything, gets captured
+  // the same way the PDF export does, and unmounts again — no visible page flipping.
+  const [pageCapture, setPageCapture] = useState(null); // { page, resolve, reject } | null
+  const pageCaptureRef = useRef(null);
+  const capturePage = (pageId) => {
+    const target = pageId === currentPage?.id ? currentPage : allPages.find((p) => p.id === pageId);
+    if (!target) return Promise.resolve(null);
+    return new Promise((resolve, reject) => setPageCapture({ page: target, resolve, reject }));
+  };
+  useEffect(() => {
+    if (!pageCapture) return;
+    let cancelled = false;
+    (async () => {
+      let restoreImages = () => {};
+      let restoreBubbles = () => {};
+      try {
+        await new Promise((r) => setTimeout(r, 50));
+        const el = pageCaptureRef.current;
+        // Panel images load asynchronously — wait for every one before capturing.
+        await Promise.all(
+          Array.from(el.querySelectorAll("img")).map((img) =>
+            img.complete ? null : new Promise((r) => { img.onload = r; img.onerror = r; })
+          )
+        );
+        restoreImages = await precropPanelImages(el);
+        restoreBubbles = precropBubbleOutlines(el, pageCapture.page);
+        const canvas = await html2canvas(el, { backgroundColor: "#ffffff", scale: 2 });
+        if (!cancelled) pageCapture.resolve(canvas.toDataURL("image/jpeg", 0.85));
+      } catch (err) {
+        if (!cancelled) pageCapture.reject(err);
+      } finally {
+        restoreImages();
+        restoreBubbles();
+        if (!cancelled) setPageCapture(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [pageCapture]);
 
   // "checking" | "online" | "offline" — whether a local agent is running on THIS
   // visitor's own machine (see api.js: every API call targets their own localhost, not
@@ -863,22 +925,63 @@ export default function App() {
   // display flag via the plain page PATCH. Switching TO a new language calls the actual
   // /translate route, which only pays for a Codex call on bubbles it hasn't already
   // translated.
+  // Applies to every page of the open chapter, not just the current one. English is a
+  // plain flag flip per page; other languages hit /translate per page (already-translated
+  // bubbles are skipped server-side), a few pages at a time, with progress in the button.
   const changeLanguage = async (targetLang) => {
     if (!currentPage) return;
     setTranslateError("");
+    const targets = pages.map((p) => (p.id === currentPage.id ? currentPage : p));
     const applyUpdatedPage = (updated) => {
-      setCurrentPage(updated);
-      setPages((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+      setCurrentPage((cur) => (cur?.id === updated.id ? updated : cur));
+      setAllPages((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
     };
-    if (targetLang === "en") {
-      const updated = await api.updatePage(currentProjectId, currentPage.id, { language: "en" });
-      applyUpdatedPage(updated);
-      return;
-    }
+    let done = 0;
+    const failed = [];
+    setTranslateBusy(`0/${targets.length}`);
+    const run = async (page) => {
+      try {
+        const updated =
+          targetLang === "en"
+            ? await api.updatePage(currentProjectId, page.id, { language: "en" })
+            : await api.translatePage(currentProjectId, page.id, targetLang);
+        applyUpdatedPage(updated);
+      } catch (err) {
+        failed.push(`page ${page.title}: ${err.message}`);
+      }
+      done += 1;
+      setTranslateBusy(`${done}/${targets.length}`);
+    };
+    const queue = [...targets];
+    const workers = Array.from({ length: Math.min(3, queue.length) }, async () => {
+      while (queue.length) await run(queue.shift());
+    });
+    await Promise.all(workers);
+    if (failed.length) setTranslateError(`Failed on ${failed.length} page(s): ${failed.slice(0, 3).join("; ")}`);
+    setTranslateBusy(false);
+  };
+
+  // Re-translates every bubble on the current page from its original text, replacing
+  // saved translations (e.g. after editing the original, or to get a fresh wording).
+  // Target for the page's Translate/Retranslate button: the page's own language if it's
+  // translated, else the language most of the chapter is in (pages that failed during a
+  // chapter-wide switch stay English and can be caught up this way).
+  const translateTargetLang = useMemo(() => {
+    if (currentPage?.language && currentPage.language !== "en") return currentPage.language;
+    const counts = {};
+    for (const p of pages) if (p.language && p.language !== "en") counts[p.language] = (counts[p.language] || 0) + 1;
+    return Object.keys(counts).sort((a, b) => counts[b] - counts[a])[0] || null;
+  }, [currentPage?.language, pages]);
+
+  const retranslatePage = async () => {
+    const lang = translateTargetLang;
+    if (!lang || !currentPage) return;
+    setTranslateError("");
     setTranslateBusy(true);
     try {
-      const updated = await api.translatePage(currentProjectId, currentPage.id, targetLang);
-      applyUpdatedPage(updated);
+      const updated = await api.translatePage(currentProjectId, currentPage.id, lang, currentPage.language === lang);
+      setCurrentPage(updated);
+      setAllPages((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
     } catch (err) {
       setTranslateError(err.message);
     } finally {
@@ -900,7 +1003,8 @@ export default function App() {
     }
   }, []);
 
-  const refreshPages = useCallback((projectId) => api.listPages(projectId).then(setPages), []);
+  const refreshPages = useCallback((projectId) => api.listPages(projectId).then(setAllPages), []);
+  const refreshChapters = useCallback((projectId) => api.listChapters(projectId).then(setChapters), []);
 
   const refreshCustomFonts = useCallback((projectId) => api.listFonts(projectId).then(setCustomFonts), []);
 
@@ -923,14 +1027,52 @@ export default function App() {
 
   const openProject = (id) => {
     setCurrentProjectId(id);
+    setCurrentChapterId(null); // land on the chapter list first
+    setChapters([]);
+    setAllPages([]);
     setCurrentPage(null);
     setSelectedPanelId(null);
     setOpenFolderId(null);
     setShowTerminal(true); // auto-open, cwd'd into this project's folder
     refreshEntities(id);
     refreshFolders(id);
-    refreshPages(id);
+    refreshChapters(id).then(() => refreshPages(id));
     refreshCustomFonts(id);
+  };
+
+  // ---- Chapters ----
+  const openChapter = async (chapterId) => {
+    setCurrentChapterId(chapterId);
+    setSelectedPanelId(null);
+    const first = allPages.find((p) => p.chapterId === chapterId);
+    if (first) await openPage(first.id);
+    else setCurrentPage(null);
+  };
+
+  const showChapterList = () => {
+    setCurrentChapterId(null);
+    setCurrentPage(null);
+    setSelectedPanelId(null);
+  };
+
+  const createChapter = async () => {
+    const created = await api.createChapter(currentProjectId, "");
+    setChapters((cs) => [...cs, created]);
+    return created;
+  };
+
+  const renameChapter = async (chapterId, title) => {
+    const updated = await api.renameChapter(currentProjectId, chapterId, title);
+    setChapters((cs) => cs.map((c) => (c.id === chapterId ? { ...c, ...updated } : c)));
+  };
+
+  const deleteChapter = async (chapterId) => {
+    try {
+      await api.deleteChapter(currentProjectId, chapterId);
+      setChapters((cs) => cs.filter((c) => c.id !== chapterId));
+    } catch (err) {
+      window.alert(err.message);
+    }
   };
 
   // Groups pictures within one entity kind — a folder is pure metadata (see store.js),
@@ -1043,7 +1185,7 @@ export default function App() {
     if (!currentPage) return;
     const updated = await api.getPage(currentProjectId, currentPage.id);
     setCurrentPage(updated);
-    setPages((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    setAllPages((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
   };
 
   // Live drag feedback (no network call) — see PanelThumb's pointermove handler.
@@ -1142,7 +1284,7 @@ export default function App() {
   const addFloatingPanel = async () => {
     const updated = await api.createFloatingPanel(currentProjectId, currentPage.id);
     setCurrentPage(updated);
-    setPages((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    setAllPages((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
     const created = updated.floatingPanels[updated.floatingPanels.length - 1];
     setSelectedPanelId(created.id);
   };
@@ -1161,14 +1303,14 @@ export default function App() {
 
   const createPage = async ({ title, layout, stylePreset }) => {
     const panelCount = LAYOUTS.find((l) => l.value === layout)?.panelCount ?? 4;
-    const page = await api.createPage(currentProjectId, { title, layout, stylePreset, panelCount });
+    const page = await api.createPage(currentProjectId, { title, layout, stylePreset, panelCount, chapterId: currentChapterId });
     await refreshPages(currentProjectId);
     setCurrentPage(page);
   };
 
   const renamePage = async (pageId, title) => {
     const updated = await api.updatePage(currentProjectId, pageId, { title });
-    setPages((prev) => prev.map((p) => (p.id === pageId ? updated : p)));
+    setAllPages((prev) => prev.map((p) => (p.id === pageId ? updated : p)));
     if (currentPage?.id === pageId) setCurrentPage(updated);
   };
 
@@ -1193,16 +1335,35 @@ export default function App() {
     if (remainingIds.length > 0) {
       await reorderPages(remainingIds);
     } else {
-      setPages([]);
+      setAllPages([]);
     }
   };
 
   // Pages Manager: reorders the whole book to `pageIds`'s order and renumbers every
   // page's title to its new 1-based position (see the /reorder route) — used both for
   // drag-to-reorder and, after inserting a new page below, for slotting it into place.
+  // `pageIds` is the open chapter's new page order (callers only ever see that chapter).
+  // The server wants the whole book, so the chapter's pages are slotted back into the
+  // positions its pages occupied, leaving every other chapter exactly where it was. A
+  // brand-new page (not in allPages yet) lands at the end; a deleted one (missing from
+  // pageIds) is dropped.
   const reorderPages = async (pageIds) => {
-    const updated = await api.reorderPages(currentProjectId, pageIds);
-    setPages(updated);
+    const wanted = new Set(pageIds);
+    const queue = [...pageIds];
+    const full = [];
+    let afterChapter = -1; // insertion point just past this chapter's last slot
+    for (const p of allPages) {
+      if (p.chapterId === currentChapterId || wanted.has(p.id)) {
+        if (wanted.has(p.id)) full.push(queue.shift());
+        afterChapter = full.length;
+      } else {
+        full.push(p.id);
+      }
+    }
+    // Leftovers are new pages not in allPages yet — keep them with their chapter.
+    full.splice(afterChapter < 0 ? full.length : afterChapter, 0, ...queue);
+    const updated = await api.reorderPages(currentProjectId, full);
+    setAllPages(updated);
     if (currentPage) {
       const stillCurrent = updated.find((p) => p.id === currentPage.id);
       if (stillCurrent) setCurrentPage(stillCurrent);
@@ -1214,12 +1375,18 @@ export default function App() {
   // normally (which always appends), then reorders the whole book with it spliced into
   // place. The reorder call is what actually assigns its sequence-number title, so
   // whatever title we send here is only ever visible for an instant.
-  const insertPageAt = async (index) => {
+  const insertPageAt = async (index, choice = {}) => {
     const neighbor = pages[Math.max(0, index - 1)] || currentPage;
-    const layout = neighbor?.layout || "grid-2x2";
-    const stylePreset = neighbor?.stylePreset || "manga_bw";
+    const layout = choice.layout || neighbor?.layout || "grid-2x2";
+    const stylePreset = choice.stylePreset || neighbor?.stylePreset || "manga_bw";
     const panelCount = LAYOUTS.find((l) => l.value === layout)?.panelCount ?? 4;
-    const created = await api.createPage(currentProjectId, { title: "New page", layout, stylePreset, panelCount });
+    const created = await api.createPage(currentProjectId, {
+      title: "New page",
+      layout,
+      stylePreset,
+      panelCount,
+      chapterId: currentChapterId,
+    });
 
     const ids = pages.map((p) => p.id);
     ids.splice(index, 0, created.id);
@@ -1233,7 +1400,31 @@ export default function App() {
   // posts the bytes to the backend to live under projects/<id>/pages/<title>.pdf.
   // Deselecting first hides edit-only chrome (delete buttons, resize/tail handles) that
   // shouldn't appear in the exported page.
-  const exportPagePdf = async () => {
+  // Panel links (see PageLinks.jsx). Clicking a panel selects it; Ctrl/Cmd+clicking a
+  // second panel while one is selected links the two (or unlinks them if already linked)
+  // and moves the selection to it, so you can chain 1 → 2 → 3 with repeated Ctrl+clicks.
+  const saveLinks = async (links) => {
+    const pageId = currentPage.id;
+    setCurrentPage((p) => (p && p.id === pageId ? { ...p, links } : p));
+    setAllPages((ps) => ps.map((p) => (p.id === pageId ? { ...p, links } : p)));
+    await api.updatePage(currentProjectId, pageId, { links });
+  };
+
+  const selectPanel = (panelId, e) => {
+    const linking = (e?.ctrlKey || e?.metaKey) && selectedPanelId && selectedPanelId !== panelId && currentPage;
+    if (linking) {
+      const links = currentPage.links || [];
+      const existing = links.find(
+        (l) => (l.a === selectedPanelId && l.b === panelId) || (l.a === panelId && l.b === selectedPanelId)
+      );
+      saveLinks(existing ? links.filter((l) => l !== existing) : [...links, { id: uid(), a: selectedPanelId, b: panelId }]);
+    }
+    setSelectedPanelId(panelId);
+  };
+
+  const deleteLink = (linkId) => saveLinks((currentPage.links || []).filter((l) => l.id !== linkId));
+
+  const exportPagePdf = async (quality = pdfQuality) => {
     const hadSelection = selectedPanelId;
     setSelectedPanelId(null);
     await new Promise((r) => setTimeout(r, 50));
@@ -1247,12 +1438,15 @@ export default function App() {
       restoreImages = await precropPanelImages(pageCanvasRef.current);
       restoreBubbles = precropBubbleOutlines(pageCanvasRef.current, currentPage);
       const canvas = await html2canvas(pageCanvasRef.current, { backgroundColor: "#1c1d24", scale: 2 });
-      const imgData = canvas.toDataURL("image/png");
-      const pdf = new jsPDF({ unit: "px", format: [canvas.width, canvas.height] });
-      pdf.addImage(imgData, "PNG", 0, 0, canvas.width, canvas.height);
+      // JPEG, not PNG: a 2x page capture as lossless PNG is ~8 MB, so whole-book PDFs
+      // ballooned to hundreds of MB. Size/quality comes from the PDF quality setting.
+      const imgData = pdfPageImage(canvas, quality);
+      const pdf = new jsPDF({ unit: "px", format: [canvas.width, canvas.height], compress: true });
+      pdf.addImage(imgData, "JPEG", 0, 0, canvas.width, canvas.height);
       const blob = pdf.output("blob");
 
       const formData = new FormData();
+      if (currentChapter) formData.append("suffix", currentChapter.title);
       formData.append("pdf", blob, "page.pdf");
       const result = await api.savePagePdf(currentProjectId, currentPage.id, formData);
       setPdfStatus(`Saved as pages/${result.filename}`);
@@ -1293,6 +1487,7 @@ export default function App() {
       const blob = await zip.generateAsync({ type: "blob" });
 
       const formData = new FormData();
+      if (currentChapter) formData.append("suffix", currentChapter.title);
       formData.append("cbz", blob, "page.cbz");
       const result = await api.savePageCbz(currentProjectId, currentPage.id, formData);
       setCbzStatus(`Saved as pages/${result.filename}`);
@@ -1314,7 +1509,7 @@ export default function App() {
   // on. That means the page view visibly flashes through every page during export; this
   // is simpler than rendering pages off-screen and the page count is normally small enough
   // that it doesn't matter in practice.
-  const exportAllPagesPdf = async () => {
+  const exportAllPagesPdf = async (quality = pdfQuality) => {
     const hadSelection = selectedPanelId;
     const hadPageId = currentPage?.id;
     setSelectedPanelId(null);
@@ -1340,19 +1535,21 @@ export default function App() {
         const canvas = await html2canvas(pageCanvasRef.current, { backgroundColor: "#1c1d24", scale: 2 });
         restoreImages();
         restoreBubbles();
-        const imgData = canvas.toDataURL("image/png");
+        // JPEG for size — see exportPagePdf.
+        const imgData = pdfPageImage(canvas, quality);
 
         if (!pdf) {
-          pdf = new jsPDF({ unit: "px", format: [canvas.width, canvas.height] });
+          pdf = new jsPDF({ unit: "px", format: [canvas.width, canvas.height], compress: true });
         } else {
           pdf.addPage([canvas.width, canvas.height]);
         }
-        pdf.addImage(imgData, "PNG", 0, 0, canvas.width, canvas.height);
+        pdf.addImage(imgData, "JPEG", 0, 0, canvas.width, canvas.height);
       }
 
       if (!pdf) throw new Error("no pages to export");
       const blob = pdf.output("blob");
       const formData = new FormData();
+      if (currentChapter) formData.append("suffix", currentChapter.title);
       formData.append("pdf", blob, "book.pdf");
       const result = await api.saveProjectPdf(currentProjectId, formData);
       setPdfStatus(`Saved as ${result.filename}`);
@@ -1400,6 +1597,7 @@ export default function App() {
       if (pageNumber === 0) throw new Error("no pages to export");
       const blob = await zip.generateAsync({ type: "blob" });
       const formData = new FormData();
+      if (currentChapter) formData.append("suffix", currentChapter.title);
       formData.append("cbz", blob, "book.cbz");
       const result = await api.saveProjectCbz(currentProjectId, formData);
       setCbzStatus(`Saved as ${result.filename}`);
@@ -1447,6 +1645,7 @@ export default function App() {
       const projectName = projects?.find((p) => p.id === currentProjectId)?.name || "Manga";
       const blob = await buildEpub(captured, projectName);
       const formData = new FormData();
+      if (currentChapter) formData.append("suffix", currentChapter.title);
       formData.append("epub", blob, "book.epub");
       const result = await api.saveProjectEpub(currentProjectId, formData);
       setEpubStatus(`Saved as ${result.filename}`);
@@ -1491,7 +1690,7 @@ export default function App() {
     if (!window.confirm("Delete this panel? This can't be undone.")) return;
     const updated = await api.deletePanel(currentProjectId, currentPage.id, panelId);
     setCurrentPage(updated);
-    setPages((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    setAllPages((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
     setSelectedPanelId(null);
   };
 
@@ -1500,7 +1699,7 @@ export default function App() {
   const movePanel = async (panelId, direction) => {
     const updated = await api.movePanel(currentProjectId, currentPage.id, panelId, direction);
     setCurrentPage(updated);
-    setPages((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
+    setAllPages((prev) => prev.map((p) => (p.id === updated.id ? updated : p)));
   };
 
   const selectedPanel = (currentPage && findPanelInPage(currentPage, selectedPanelId)) || null;
@@ -1621,7 +1820,26 @@ export default function App() {
       </aside>
 
       <main className="main">
+        {!currentChapterId ? (
+          <ChapterList
+            projectName={projects?.find((p) => p.id === currentProjectId)?.name || ""}
+            chapters={chapters}
+            allPages={allPages}
+            onOpen={openChapter}
+            onCreate={async () => {
+              const created = await createChapter();
+              await openChapter(created.id);
+            }}
+            onRename={renameChapter}
+            onDelete={deleteChapter}
+          />
+        ) : (
+        <>
         <PageBar
+          chapters={chapters}
+          currentChapterId={currentChapterId}
+          onSwitchChapter={openChapter}
+          onShowChapters={showChapterList}
           pages={pages}
           currentPage={currentPage}
           onOpen={openPage}
@@ -1631,9 +1849,9 @@ export default function App() {
           onRename={renamePage}
           onOpenPagesManager={() => setShowPagesManager(true)}
           onAddFloatingPanel={addFloatingPanel}
-          onExportPdf={exportPagePdf}
+          onExportPdf={() => setPdfAsk("page")}
           onExportCbz={exportPageCbz}
-          onExportAllPdf={exportAllPagesPdf}
+          onExportAllPdf={() => setPdfAsk("all")}
           onExportAllCbz={exportAllPagesCbz}
           onExportAllEpub={exportAllPagesEpub}
           pdfBusy={pdfBusy}
@@ -1649,6 +1867,8 @@ export default function App() {
           epubSavedPath={epubSavedPath}
           onOpenSavedEpub={openSavedEpub}
           onChangeLanguage={changeLanguage}
+          onRetranslatePage={retranslatePage}
+          translateTargetLang={translateTargetLang}
           translateBusy={translateBusy}
           translateError={translateError}
         />
@@ -1667,7 +1887,7 @@ export default function App() {
               containerRef={pageCanvasRef}
               page={currentPage}
               selectedPanelId={selectedPanelId}
-              onSelect={setSelectedPanelId}
+              onSelect={selectPanel}
               onDragImage={dragPanelImage}
               onDragImageEnd={commitPanelImage}
               onDropImage={uploadPanelImageDropped}
@@ -1682,6 +1902,7 @@ export default function App() {
               onFloatingCommit={commitFloatingPatch}
               onGridLive={updateGridLive}
               onGridCommit={commitGrid}
+              onDeleteLink={deleteLink}
             />
             <button
               className="page-nav-arrow"
@@ -1694,9 +1915,38 @@ export default function App() {
             </button>
           </div>
         ) : (
-          <p className="empty-hint">Create a page to get started.</p>
+          <p className="empty-hint">
+            {pages.length ? "Pick a page above." : "This chapter has no pages yet — click + above to add one."}
+          </p>
+        )}
+        </>
         )}
       </main>
+
+      {pageCapture && (
+        <div className="page-capture-stage" aria-hidden="true">
+          <PageCanvas
+            containerRef={pageCaptureRef}
+            page={pageCapture.page}
+            selectedPanelId={null}
+            onSelect={() => {}}
+            onDragImage={() => {}}
+            onDragImageEnd={() => {}}
+            onDropImage={() => {}}
+            onDropEntityImage={() => {}}
+            customFonts={customFonts}
+            lang={pageCapture.page.language || "en"}
+            onBubblesLive={() => {}}
+            onBubblesCommit={() => {}}
+            onExpressionsLive={() => {}}
+            onExpressionsCommit={() => {}}
+            onFloatingLive={() => {}}
+            onFloatingCommit={() => {}}
+            onGridLive={() => {}}
+            onGridCommit={() => {}}
+          />
+        </div>
+      )}
 
       {selectedPanel && (
         <PanelEditor
@@ -1710,8 +1960,13 @@ export default function App() {
           references={entities.references}
           allPanels={allPanelsForMention}
           imagePickerPanels={allPanelsForImagePicker}
-          previousPageId={currentPageIndex > 0 ? pages[currentPageIndex - 1].id : null}
+          previousPageId={(() => {
+            // Book order, so page 1 of a chapter still references the last page of the one before.
+            const i = currentPage ? allPages.findIndex((p) => p.id === currentPage.id) : -1;
+            return i > 0 ? allPages[i - 1].id : null;
+          })()}
           previousPanel={previousPanelFor(selectedPanel)}
+          capturePage={capturePage}
           onClose={() => setSelectedPanelId(null)}
           onUpdated={refreshCurrentPage}
           onDelete={deletePanel}
@@ -1743,6 +1998,21 @@ export default function App() {
         />
       )}
 
+      {pdfAsk && (
+        <PdfQualityDialog
+          title={pdfAsk === "all" ? `Export all ${pages.length} pages as PDF` : "Save this page as PDF"}
+          pageCount={pdfAsk === "all" ? pages.length : 1}
+          current={pdfQuality}
+          onCancel={() => setPdfAsk(null)}
+          onChoose={(key) => {
+            const which = pdfAsk;
+            setPdfAsk(null);
+            setPdfQuality(key);
+            if (which === "all") exportAllPagesPdf(key);
+            else exportPagePdf(key);
+          }}
+        />
+      )}
       {showPagesManager && (
         <PagesManagerModal
           pages={pages}
@@ -2594,7 +2864,144 @@ function EntityCreatorModal({
   );
 }
 
+// PDF export quality presets. Pages are always captured at 2x; lower presets shrink that
+// capture before JPEG-encoding it, so the PDF page size stays the same and only the
+// embedded picture gets smaller. Rough sizes are per page of a typical manga page.
+const PDF_QUALITY = {
+  high: { label: "High (print)", resize: 1, jpeg: 0.92, mbPerPage: 0.5, desc: "Full sharpness" },
+  medium: { label: "Medium", resize: 0.75, jpeg: 0.8, mbPerPage: 0.2, desc: "Good for reading" },
+  small: { label: "Small (screen)", resize: 0.5, jpeg: 0.65, mbPerPage: 0.08, desc: "Lightest file, softer" },
+};
+
+function pdfPageImage(canvas, qualityKey) {
+  const q = PDF_QUALITY[qualityKey] || PDF_QUALITY.high;
+  let src = canvas;
+  if (q.resize < 1) {
+    src = document.createElement("canvas");
+    src.width = Math.max(1, Math.round(canvas.width * q.resize));
+    src.height = Math.max(1, Math.round(canvas.height * q.resize));
+    const ctx = src.getContext("2d");
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+    ctx.drawImage(canvas, 0, 0, src.width, src.height);
+  }
+  return src.toDataURL("image/jpeg", q.jpeg);
+}
+
+// Shown when a project is opened: one card per chapter (cover = first image of its first
+// page), plus a card to add a new chapter. Clicking a chapter opens its pages.
+function ChapterList({ projectName, chapters, allPages, onOpen, onCreate, onRename, onDelete }) {
+  const [busy, setBusy] = useState(false);
+  return (
+    <div className="chapter-list">
+      <h2 className="chapter-list-title">
+        {projectName} <span>Chapters</span>
+      </h2>
+      <div className="chapter-grid">
+        {chapters.map((c) => {
+          const own = allPages.filter((p) => p.chapterId === c.id);
+          const coverPanel = own[0] && [...own[0].panels, ...(own[0].floatingPanels || [])].find((p) => p.imageUrl);
+          return (
+            <div key={c.id} className="chapter-card" onClick={() => onOpen(c.id)} title={`Open ${c.title}`}>
+              <div className="chapter-card-cover">
+                {coverPanel ? (
+                  <img src={thumbUrl(coverPanel.imageUrl, 400)} alt="" draggable={false} />
+                ) : (
+                  <span>No pages yet</span>
+                )}
+              </div>
+              <div className="chapter-card-info">
+                <strong>{c.title}</strong>
+                <span>
+                  {own.length} page{own.length === 1 ? "" : "s"}
+                </span>
+              </div>
+              <div className="chapter-card-actions">
+                <button
+                  type="button"
+                  title="Rename chapter"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const next = window.prompt("Rename chapter", c.title);
+                    if (next != null && next.trim() && next.trim() !== c.title) onRename(c.id, next.trim());
+                  }}
+                >
+                  ✎
+                </button>
+                {own.length === 0 && chapters.length > 1 && (
+                  <button
+                    type="button"
+                    title="Delete this empty chapter"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (window.confirm(`Delete "${c.title}"?`)) onDelete(c.id);
+                    }}
+                  >
+                    🗑
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })}
+        <button
+          type="button"
+          className="chapter-card chapter-card-new"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            try {
+              await onCreate();
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          <span>+</span>
+          New chapter
+        </button>
+      </div>
+    </div>
+  );
+}
+
+// Asked every time a PDF is exported: pick how big/sharp the embedded page pictures are.
+function PdfQualityDialog({ title, pageCount, current, onCancel, onChoose }) {
+  return (
+    <div className="modal-backdrop" onClick={(e) => e.target === e.currentTarget && onCancel()}>
+      <div className="modal pdf-quality-modal">
+        <h2>{title}</h2>
+        <p>Choose the PDF quality. Lower quality makes a much smaller file.</p>
+        <div className="pdf-quality-options">
+          {Object.entries(PDF_QUALITY).map(([key, q]) => (
+            <button
+              key={key}
+              type="button"
+              className={`pdf-quality-option${key === current ? " active" : ""}`}
+              onClick={() => onChoose(key)}
+            >
+              <strong>{q.label}</strong>
+              <span>
+                {q.desc} · about {Math.max(1, Math.round(q.mbPerPage * pageCount))} MB
+              </span>
+            </button>
+          ))}
+        </div>
+        <div className="modal-actions">
+          <button type="button" onClick={onCancel}>
+            Cancel
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function PageBar({
+  chapters,
+  currentChapterId,
+  onSwitchChapter,
+  onShowChapters,
   pages,
   currentPage,
   onOpen,
@@ -2622,6 +3029,8 @@ function PageBar({
   epubSavedPath,
   onOpenSavedEpub,
   onChangeLanguage,
+  onRetranslatePage,
+  translateTargetLang,
   translateBusy,
   translateError,
 }) {
@@ -2701,10 +3110,10 @@ function PageBar({
             className="page-language-toggle"
             onClick={() => setShowLangMenu((v) => !v)}
             disabled={translateBusy}
-            title="Translate every speech bubble on this page, or switch back to the original"
+            title="Translate every speech bubble in this chapter, or switch back to the original"
           >
             {translateBusy
-              ? "Translating…"
+              ? `Translating${typeof translateBusy === "string" ? ` ${translateBusy}` : ""}…`
               : BUBBLE_LANGUAGES.find((l) => l.value === (currentPage.language || "en"))?.label}
           </button>
 
@@ -2727,6 +3136,31 @@ function PageBar({
           )}
         </div>
       )}
+      {currentPage && translateTargetLang && (
+        <button
+          type="button"
+          className="page-language-toggle page-retranslate"
+          onClick={onRetranslatePage}
+          disabled={translateBusy}
+          title={(currentPage.language || "en") === translateTargetLang ? "Retranslate this page from the original text" : "Translate this page"}
+        >
+          ↻ {(currentPage.language || "en") === translateTargetLang ? "Retranslate page" : "Translate page"}
+        </button>
+      )}
+
+      <select
+        className="chapter-select"
+        value={currentChapterId || ""}
+        title="Chapter"
+        onChange={(e) => (e.target.value === "__list" ? onShowChapters() : onSwitchChapter(e.target.value))}
+      >
+        {chapters.map((c) => (
+          <option key={c.id} value={c.id}>
+            {c.title}
+          </option>
+        ))}
+        <option value="__list">☰ All chapters…</option>
+      </select>
 
       <select value={currentPage?.id || ""} onChange={(e) => onOpen(e.target.value)}>
         <option value="" disabled>
@@ -2746,7 +3180,7 @@ function PageBar({
         title="Add a new page, named for its position in the book"
         aria-label="Add a new page"
       >
-        +
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M8 3v10M3 8h10" /></svg>
       </button>
 
       <button
@@ -2756,7 +3190,7 @@ function PageBar({
         title="Manage pages — reorder by drag, insert a page anywhere"
         aria-label="Manage pages"
       >
-        ▦
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1" /><rect x="9" y="2.5" width="4.5" height="4.5" rx="1" /><rect x="2.5" y="9" width="4.5" height="4.5" rx="1" /><rect x="9" y="9" width="4.5" height="4.5" rx="1" /></svg>
       </button>
 
       <div className="page-menu-wrap" ref={menuRef}>
@@ -2770,7 +3204,11 @@ function PageBar({
           title="Page actions"
           aria-label="Page actions"
         >
-          ⋮
+          <svg width="16" height="16" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true">
+            <circle cx="8" cy="3.5" r="1.4" />
+            <circle cx="8" cy="8" r="1.4" />
+            <circle cx="8" cy="12.5" r="1.4" />
+          </svg>
         </button>
 
         {showMenu && (
@@ -2953,28 +3391,62 @@ function PageBar({
   );
 }
 
+// Small server-side JPEG instead of the full-size panel PNG (see the ?thumb route in
+// server/index.js) — the overview shows dozens of pages at once, and loading every
+// full-size image is what made this view slow and choppy.
+function thumbUrl(url, width = 320) {
+  if (!url) return url;
+  return `${url}${url.includes("?") ? "&" : "?"}thumb=${width}`;
+}
+
 // A single page's cover thumbnail in the Pages Manager — a small live replica of the
 // page's actual panel arrangement (same layout template lookup as LayoutPicker/
-// PageCanvas), each slot filled with that panel's own image, so you can recognize a
-// page by its actual content at a glance instead of just one frame standing in for the
-// whole thing. Ignores any hand-dragged seam sizes (page.gridColumns/gridRows) and skips
-// resize handles/selection — this is a read-only preview, not the real canvas. Draggable
-// for reordering; a plain click opens it, same as picking it from the PageBar dropdown.
-function PagesManagerThumb({ page, index, isCurrent, isDragging, onOpen, onDragStart, onDragEnd }) {
+// PageCanvas), each slot filled with that panel's own image. Read-only preview. The whole
+// card is the drop target while dragging: dropping on its left half puts the dragged page
+// before it, right half after it (dropSide), shown as a bar on that edge.
+const PagesManagerThumb = memo(function PagesManagerThumb({
+  page,
+  index,
+  isCurrent,
+  isDragging,
+  dropSide,
+  isFirst,
+  onOpen,
+  onDragStart,
+  onDragEnd,
+  onDragOverThumb,
+  onDropThumb,
+  onInsertAt,
+}) {
   const template = LAYOUTS.find((l) => l.value === page.layout) || LAYOUTS.find((l) => l.value === "grid-2x2");
   const isFreeform = !!template.panels;
 
+  const sideFromEvent = (e) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    return e.clientX < r.left + r.width / 2 ? "before" : "after";
+  };
+
   return (
     <div
-      className={`pages-manager-thumb${isCurrent ? " current" : ""}${isDragging ? " dragging" : ""}`}
+      className={`pages-manager-thumb${isCurrent ? " current" : ""}${isDragging ? " dragging" : ""}${
+        dropSide ? ` drop-${dropSide}` : ""
+      }`}
       draggable
       onDragStart={(e) => {
         e.dataTransfer.effectAllowed = "move";
-        // Firefox requires setData for a drag to actually start.
-        e.dataTransfer.setData("text/plain", page.id);
+        e.dataTransfer.setData("text/plain", page.id); // Firefox needs setData to start a drag
         onDragStart(index);
       }}
       onDragEnd={onDragEnd}
+      onDragOver={(e) => {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+        onDragOverThumb(index, sideFromEvent(e));
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        onDropThumb(index, sideFromEvent(e));
+      }}
       onClick={() => onOpen(page.id)}
       title={`Open "${page.title}"`}
     >
@@ -2990,131 +3462,216 @@ function PagesManagerThumb({ page, index, isCurrent, isDragging, onOpen, onDragS
             : { gridArea: `p${i + 1}` };
           return (
             <div key={panel.id} className={`pages-manager-thumb-panel${isFreeform ? " freeform" : ""}`} style={style}>
-              {panel.imageUrl && <img src={panel.imageUrl} alt="" draggable={false} />}
+              {panel.imageUrl && (
+                <img src={thumbUrl(panel.imageUrl)} alt="" draggable={false} loading="lazy" decoding="async" />
+              )}
             </div>
           );
         })}
-        {/* Floating panels float over the whole layout, same as on the real page — see
-            PageCanvas's own floatingPanels pass, rendered after the grid/freeform panels
-            above for the same reason. */}
         {(page.floatingPanels || []).map((panel) => (
           <div
             key={panel.id}
-            className="pages-manager-thumb-panel freeform"
+            className="pages-manager-thumb-panel freeform floating"
             style={{ left: `${panel.x}%`, top: `${panel.y}%`, width: `${panel.width}%`, height: `${panel.height}%` }}
           >
-            {panel.imageUrl && <img src={panel.imageUrl} alt="" draggable={false} />}
+            {panel.imageUrl && (
+              <img src={thumbUrl(panel.imageUrl)} alt="" draggable={false} loading="lazy" decoding="async" />
+            )}
           </div>
         ))}
       </div>
       <span className="pages-manager-thumb-label">{page.title}</span>
-    </div>
-  );
-}
 
-// The thin strip between two thumbnails (and before the first / after the last) — while
-// nothing is being dragged it's an "insert a page here" button; while a thumbnail is
-// mid-drag it becomes that thumbnail's drop target instead, highlighting on hover.
-// `index` is expressed in terms of the page order BEFORE any drag/insert, i.e. "this
-// many pages come before this gap" — both onInsertAt and the reorder math in
-// PagesManagerModal interpret it that way.
-function PagesManagerGap({ index, isDragActive, isOver, onDragOver, onDragLeave, onDrop, onInsertAt }) {
-  return (
-    <div
-      className={`pages-manager-gap${isDragActive ? " drag-active" : ""}${isOver ? " drag-over" : ""}`}
-      onDragOver={(e) => {
-        if (!isDragActive) return;
-        e.preventDefault();
-        onDragOver(index);
-      }}
-      onDragLeave={() => onDragLeave(index)}
-      onDrop={(e) => {
-        e.preventDefault();
-        onDrop(index);
-      }}
-    >
-      {!isDragActive && (
-        <button type="button" className="pages-manager-gap-insert" title="Insert a page here" onClick={() => onInsertAt(index)}>
+      {/* Insert buttons sit in the gaps beside the card (visible on hover). Every card has
+          one after it; only the first card also gets one before it. */}
+      {isFirst && (
+        <button
+          type="button"
+          className="pages-manager-insert before"
+          title="Insert a new page before this one"
+          onClick={(e) => {
+            e.stopPropagation();
+            onInsertAt(index);
+          }}
+        >
           +
         </button>
       )}
+      <button
+        type="button"
+        className="pages-manager-insert after"
+        title="Insert a new page after this one"
+        onClick={(e) => {
+          e.stopPropagation();
+          onInsertAt(index + 1);
+        }}
+      >
+        +
+      </button>
     </div>
   );
-}
+});
 
-// Full-book overview: every page as a draggable thumbnail, with an insert affordance in
-// every gap between them. Page titles are always kept in sync with position here (see
-// the /pages/reorder route) — this view is the one place titles are guaranteed to mean
-// "this is page N", unlike the free-text rename elsewhere in PageBar.
+// Full-book overview: every page as a draggable thumbnail in an aligned grid. Drag a page
+// onto another (left/right half = before/after), or use the + beside any page / the "Add
+// page" card to insert. Page titles are kept in sync with position by the /pages/reorder
+// route.
 function PagesManagerModal({ pages, currentPage, onClose, onOpenPage, onInsertAt, onReorder }) {
-  const [dragIndex, setDragIndex] = useState(null); // index into `pages` of the thumbnail being dragged
-  const [overGap, setOverGap] = useState(null);
+  const [dragIndex, setDragIndex] = useState(null); // index of the page being dragged
+  const [dropTarget, setDropTarget] = useState(null); // { index, side } under the cursor
+  const [busy, setBusy] = useState(false);
+  const scrollRef = useRef(null);
+  const dragIndexRef = useRef(null);
+  dragIndexRef.current = dragIndex;
 
-  const handleDrop = (gapIndex) => {
-    if (dragIndex == null) return;
-    const draggedId = pages[dragIndex].id;
-    // gapIndex is expressed against the PRE-drag order; removing the dragged page shifts
-    // every gap after its original spot one to the left in the post-removal array.
-    const adjusted = gapIndex > dragIndex ? gapIndex - 1 : gapIndex;
-    setDragIndex(null);
-    setOverGap(null);
-    if (adjusted === dragIndex) return; // dropped back where it started — nothing to do
-
-    const ids = pages.map((p) => p.id).filter((id) => id !== draggedId);
-    ids.splice(adjusted, 0, draggedId);
-    onReorder(ids);
+  const run = async (fn) => {
+    setBusy(true);
+    try {
+      await fn();
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const gapProps = (index) => ({
-    index,
-    isDragActive: dragIndex != null,
-    isOver: overGap === index,
-    onDragOver: setOverGap,
-    onDragLeave: (i) => setOverGap((v) => (v === i ? null : v)),
-    onDrop: handleDrop,
-    onInsertAt,
-  });
+  const onDragStart = useCallback((index) => setDragIndex(index), []);
+  const onDragEnd = useCallback(() => {
+    setDragIndex(null);
+    setDropTarget(null);
+  }, []);
+  const onDragOverThumb = useCallback((index, side) => {
+    setDropTarget((t) => (t && t.index === index && t.side === side ? t : { index, side }));
+  }, []);
+
+  const onDropThumb = useCallback(
+    (index, side) => {
+      const from = dragIndexRef.current;
+      setDragIndex(null);
+      setDropTarget(null);
+      if (from == null) return;
+      // "Gap" = how many pages (in the pre-drag order) come before the drop point.
+      const gap = side === "before" ? index : index + 1;
+      const to = gap > from ? gap - 1 : gap; // removing the dragged page shifts later gaps left
+      if (to === from) return;
+      const ids = pages.map((p) => p.id);
+      const [moved] = ids.splice(from, 1);
+      ids.splice(to, 0, moved);
+      run(() => onReorder(ids));
+    },
+    [pages, onReorder]
+  );
+
+  // Clicking + (or Add page) first asks for the new page's layout and art style,
+  // defaulting to the page just before the insertion point.
+  const [pendingInsert, setPendingInsert] = useState(null); // { index, layout, stylePreset }
+  const insertAt = useCallback(
+    (index) => {
+      const neighbor = pages[Math.max(0, index - 1)];
+      setPendingInsert({
+        index,
+        layout: neighbor?.layout || "grid-2x2",
+        stylePreset: neighbor?.stylePreset || "manga_bw",
+      });
+    },
+    [pages]
+  );
+  const confirmInsert = () => {
+    const { index, layout, stylePreset } = pendingInsert;
+    setPendingInsert(null);
+    run(() => onInsertAt(index, { layout, stylePreset }));
+  };
+
+  // Auto-scroll the list while dragging near its top/bottom edge, so a page can be moved
+  // anywhere in a long book without dropping and re-dragging.
+  const onScrollAreaDragOver = (e) => {
+    const el = scrollRef.current;
+    if (!el || dragIndexRef.current == null) return;
+    const r = el.getBoundingClientRect();
+    const zone = 70;
+    if (e.clientY < r.top + zone) el.scrollTop -= Math.ceil((r.top + zone - e.clientY) / 4);
+    else if (e.clientY > r.bottom - zone) el.scrollTop += Math.ceil((e.clientY - (r.bottom - zone)) / 4);
+  };
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
       <div className="modal pages-manager-modal" onClick={(e) => e.stopPropagation()}>
         <div className="pages-manager-header">
-          <h2>Manage pages</h2>
+          <h2>
+            Manage pages <span className="pages-manager-count">{pages.length} pages</span>
+          </h2>
           <button type="button" className="pages-manager-close" onClick={onClose} aria-label="Close">
             ×
           </button>
         </div>
         <p className="empty-hint">
-          Drag a page to reorder it, or click + between pages to insert a new one. Page names stay in sync with
-          their position in the book.
+          Drag a page onto another to move it (a blue line shows where it lands). Hover between pages and click + to
+          insert a new one. Click a page to open it.
         </p>
 
-        {pages.length === 0 ? (
-          <p className="empty-hint">No pages yet.</p>
-        ) : (
+        <div
+          ref={scrollRef}
+          className={`pages-manager-scroll${busy ? " busy" : ""}`}
+          onDragOver={onScrollAreaDragOver}
+        >
           <div className="pages-manager-grid">
-            <PagesManagerGap {...gapProps(0)} />
             {pages.map((page, index) => (
-              <Fragment key={page.id}>
-                <PagesManagerThumb
-                  page={page}
-                  index={index}
-                  isCurrent={page.id === currentPage?.id}
-                  isDragging={dragIndex === index}
-                  onOpen={onOpenPage}
-                  onDragStart={setDragIndex}
-                  onDragEnd={() => {
-                    setDragIndex(null);
-                    setOverGap(null);
-                  }}
-                />
-                <PagesManagerGap {...gapProps(index + 1)} />
-              </Fragment>
+              <PagesManagerThumb
+                key={page.id}
+                page={page}
+                index={index}
+                isCurrent={page.id === currentPage?.id}
+                isDragging={dragIndex === index}
+                dropSide={dragIndex != null && dropTarget?.index === index && dragIndex !== index ? dropTarget.side : null}
+                isFirst={index === 0}
+                onOpen={onOpenPage}
+                onDragStart={onDragStart}
+                onDragEnd={onDragEnd}
+                onDragOverThumb={onDragOverThumb}
+                onDropThumb={onDropThumb}
+                onInsertAt={insertAt}
+              />
             ))}
+            <button type="button" className="pages-manager-add" onClick={() => insertAt(pages.length)} disabled={busy}>
+              <span>+</span>
+              Add page
+            </button>
+          </div>
+        </div>
+
+        {pendingInsert && (
+          <div className="pages-manager-insert-dialog" onClick={() => setPendingInsert(null)}>
+            <div className="pages-manager-insert-card" onClick={(e) => e.stopPropagation()}>
+              <h3>New page {pendingInsert.index + 1}: choose its layout</h3>
+              <LayoutPicker
+                value={pendingInsert.layout}
+                onChange={(layout) => setPendingInsert((p) => ({ ...p, layout }))}
+              />
+              <label className="pages-manager-insert-style">
+                Art style
+                <select
+                  value={pendingInsert.stylePreset}
+                  onChange={(e) => setPendingInsert((p) => ({ ...p, stylePreset: e.target.value }))}
+                >
+                  {STYLE_PRESETS.map((st) => (
+                    <option key={st.value} value={st.value}>
+                      {st.label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <div className="modal-actions">
+                <button type="button" onClick={() => setPendingInsert(null)}>
+                  Cancel
+                </button>
+                <button type="button" className="primary" onClick={confirmInsert}>
+                  Add page
+                </button>
+              </div>
+            </div>
           </div>
         )}
 
         <div className="modal-actions">
+          {busy && <span className="pages-manager-busy">Saving…</span>}
           <button type="button" onClick={onClose}>
             Done
           </button>
@@ -3187,7 +3744,21 @@ function PageCanvas({
   onFloatingCommit,
   onGridLive,
   onGridCommit,
+  onDeleteLink,
 }) {
+  // Bubble boxes are sized in % of their panel, so they shrink with the page, but font
+  // sizes are px. Without scaling, text that fits at full width overflows (and gets cut)
+  // when the page is shown narrower, e.g. with the editor open or during export. Scale
+  // fonts by page width relative to the full 640px page (see Bubble.jsx --bubble-scale).
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const apply = () => el.style.setProperty("--bubble-scale", String(el.offsetWidth / 640 || 1));
+    apply();
+    const ro = new ResizeObserver(apply);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [containerRef]);
   const template = LAYOUTS.find((l) => l.value === page.layout) || LAYOUTS.find((l) => l.value === "grid-2x2");
   const isFreeform = !!template.panels;
   // A "regular" grid (every row the same column count, no panel spans a cell — see
@@ -3320,6 +3891,8 @@ function PageCanvas({
           onExpressionsCommit={onExpressionsCommit}
         />
       ))}
+
+      <PageLinks page={page} selectedPanelId={selectedPanelId} onDeleteLink={onDeleteLink} />
     </div>
   );
 }
@@ -3526,7 +4099,7 @@ function PanelThumb({
     if (e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
-    onSelect(panel.id);
+    onSelect(panel.id, e);
     const rect = pageContainerRef.current.getBoundingClientRect();
     const startX = panel.x;
     const startY = panel.y;
@@ -3619,14 +4192,14 @@ function PanelThumb({
     onDragImage(panel.id, d.lastOffset);
   };
 
-  const onPointerUp = () => {
+  const onPointerUp = (e) => {
     const d = dragRef.current;
     window.removeEventListener("pointermove", onPointerMove);
     window.removeEventListener("pointerup", onPointerUp);
     dragRef.current = null;
     if (!d) return;
     if (d.moved) onDragImageEnd(panel.id, d.lastOffset);
-    else onSelect(panel.id);
+    else onSelect(panel.id, e);
   };
 
   // Dropping an image file from the OS directly onto the panel — same upload as the
@@ -3673,6 +4246,7 @@ function PanelThumb({
   return (
     <div
       ref={containerRef}
+      data-panel-id={panel.id}
       className={`panel-slot ${selected ? "selected" : ""} ${panel.hasImage ? "has-image" : ""} ${floating ? "floating" : ""} ${dragOver ? "drag-over" : ""}`}
       style={clipPath ? { ...slotStyle, clipPath } : slotStyle}
       onPointerDown={onPointerDown}
@@ -3711,6 +4285,9 @@ function PanelThumb({
           Cleared so only the SVG polygon shape below is ever actually visible. */}
       <div
         className="panel-slot-image-layer"
+        // An empty panel selects on a click anywhere in it, not just on the small
+        // placeholder text (a bubble covering the panel used to leave no way to select it).
+        onClick={panel.hasImage ? undefined : (e) => onSelect(panel.id, e)}
         style={
           clipPath
             ? { background: "transparent", border: "none" }
@@ -3773,7 +4350,7 @@ function PanelThumb({
             />
           )
         ) : (
-          <span className="placeholder" style={placeholderStyle} onClick={() => onSelect(panel.id)}>
+          <span className="placeholder" style={placeholderStyle}>
             {floating ? "Click to set up this floating panel" : `Click to set up panel ${panel.order + 1}`}
           </span>
         )}
@@ -4553,6 +5130,7 @@ function PanelEditor({
   imagePickerPanels,
   previousPageId,
   previousPanel,
+  capturePage,
   onClose,
   onUpdated,
   onDelete,
@@ -4620,6 +5198,12 @@ function PanelEditor({
   // "Reference previous panel" — same idea, but hands Codex just the image of the panel
   // right before this one (see previousPanelFor), for tighter shot-to-shot continuity.
   const [referencePreviousPanel, setReferencePreviousPanel] = useState(false);
+  // "Reference current page" — a picture of THIS page as it looks now (other panels and
+  // their speech bubbles), so the new panel fits the page it lands on.
+  const [referenceCurrentPage, setReferenceCurrentPage] = useState(false);
+  // "Reference current image" — this panel's own existing image, so a regenerate stays
+  // close to it and only changes what the description changes.
+  const [referenceCurrentImage, setReferenceCurrentImage] = useState(false);
   // Live value while dragging the zoom slider or typing in either number box — null
   // means "not editing, show the committed panel value instead" (see the inputs below).
   const [zoomDraft, setZoomDraft] = useState(null);
@@ -4659,7 +5243,18 @@ function PanelEditor({
     try {
       const lastPageId = referenceLastPage && previousPageId ? previousPageId : undefined;
       const prevPanel = referencePreviousPanel && previousPanel ? previousPanel : undefined;
-      await api.generatePanel(projectId, page.id, panel.id, { sceneDoc, poseSketch, lastPageId, previousPanel: prevPanel });
+      const lastPageImage = lastPageId ? await capturePage(lastPageId) : undefined;
+      const currentPageImage = referenceCurrentPage ? await capturePage(page.id) : undefined;
+      await api.generatePanel(projectId, page.id, panel.id, {
+        sceneDoc,
+        poseSketch,
+        lastPageId,
+        lastPageImage,
+        referenceCurrentPage,
+        currentPageImage,
+        referenceCurrentImage: referenceCurrentImage && panel.hasImage,
+        previousPanel: prevPanel,
+      });
       await onUpdated();
     } catch (err) {
       setError(err.message);
@@ -5321,7 +5916,7 @@ function PanelEditor({
             className="tail-toggle reference-last-page-toggle"
             title={
               previousPageId
-                ? "Hand Codex a small composite of the previous page's panels, so it knows the established setting/environment"
+                ? "Hand Codex a picture of the previous page as the reader sees it (art and speech bubbles) plus its dialogue, so it knows what just happened"
                 : "There's no previous page in this project yet"
             }
           >
@@ -5354,6 +5949,43 @@ function PanelEditor({
               disabled={!previousPanel}
               className={`tail-toggle-switch${referencePreviousPanel ? " on" : ""}`}
               onClick={() => setReferencePreviousPanel((v) => !v)}
+            >
+              <span className="tail-toggle-knob" />
+            </button>
+          </label>
+
+          <label
+            className="tail-toggle reference-last-page-toggle"
+            title="Hand Codex a picture of this page as it looks now (other panels and speech bubbles) plus its dialogue, so the new panel fits the page"
+          >
+            <span className="tail-toggle-label">Reference current page</span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={referenceCurrentPage}
+              className={`tail-toggle-switch${referenceCurrentPage ? " on" : ""}`}
+              onClick={() => setReferenceCurrentPage((v) => !v)}
+            >
+              <span className="tail-toggle-knob" />
+            </button>
+          </label>
+
+          <label
+            className="tail-toggle reference-last-page-toggle"
+            title={
+              panel.hasImage
+                ? "Hand Codex this panel's existing image, so the regenerated one stays close to it and only changes what the description changes"
+                : "This panel has no image yet"
+            }
+          >
+            <span className="tail-toggle-label">Reference current image</span>
+            <button
+              type="button"
+              role="switch"
+              aria-checked={referenceCurrentImage && panel.hasImage}
+              disabled={!panel.hasImage}
+              className={`tail-toggle-switch${referenceCurrentImage && panel.hasImage ? " on" : ""}`}
+              onClick={() => setReferenceCurrentImage((v) => !v)}
             >
               <span className="tail-toggle-knob" />
             </button>
