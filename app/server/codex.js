@@ -250,3 +250,76 @@ async function translateTextsViaCodexLocked(projectId, texts, targetLanguageName
     fs.rmSync(scratchDir, { recursive: true, force: true });
   }
 }
+
+// "Build with AI" for a 3D set (see index.js's /sets/:id/build): Codex writes the set's
+// full shape list as JSON — starting from the current shapes, so it can edit as well as
+// build from scratch. Runs as its own `codex exec` child, like translations.
+// Must match the frontend's POSES keys in SetEditor.jsx.
+const PERSON_POSES = [
+  "standing", "walking", "running", "sitting", "sittingFloor", "kneeling", "oneKnee", "crouching", "lyingBack",
+  "lyingFront", "pointing", "armsUp", "armsCrossed", "fighting", "reaching", "thinking", "falling",
+];
+
+export async function buildSetViaCodex(projectId, { prompt, objects, place, characters, props }) {
+  const projectDir = path.join(PROJECTS_DIR, projectId);
+  const scratchDir = path.join(projectDir, ".tmp", nanoid(8));
+  fs.mkdirSync(scratchDir, { recursive: true });
+  const startedAtMs = Date.now();
+  try {
+    const inputPath = path.join(scratchDir, "input.json");
+    const outputPath = path.join(scratchDir, "output.json");
+    fs.writeFileSync(
+      inputPath,
+      JSON.stringify({ request: prompt, place, currentShapes: objects, characters, objects: props }, null, 2)
+    );
+    const fullPrompt =
+      `Read ${inputPath}. It describes a rough 3D blockout ("set") for staging manga panels: "request" is what the ` +
+      `user wants, "place" describes the location (may be null), "currentShapes" is the set as it is now (may be ` +
+      `empty), and "characters"/"objects" are the project's existing characters and props (id + description). ` +
+      `Produce the COMPLETE new list of shapes after applying the request — keep existing shapes (same id) unless ` +
+      `the request changes or removes them. Each shape is an object: ` +
+      `{"id": string (keep existing ids, new ones any short unique string), "type": "box"|"cylinder"|"sphere"|"person", ` +
+      `"label": short name, "color": hex like "#a0785a", "position": [x, y, z] in metres where y is the BOTTOM of the ` +
+      `shape (0 = on the floor; e.g. a lamp on a 0.75m table has y 0.75), "rotation": degrees around the vertical axis ` +
+      `(0 = a person faces +z), "scale": [width, height, depth] in metres (a "person" ALWAYS uses scale [1,1,1] = a ` +
+      `1.7m adult, with y 0 standing on the floor even when sitting), "pose": for persons only, one of ` +
+      `${PERSON_POSES.join(", ")} ("sitting" = on a chair, drawn on an invisible 0.45m seat — place them at the ` +
+      `chair's spot, facing the table; "sittingFloor" = on the ground), "link": {"kind":"characters"|"objects","id":...} ` +
+      `when the shape IS one of the given characters/objects, else null, "description": short visual note}. ` +
+      `Use real-world sizes; build the room from thin boxes (floor ~0.04 high, walls ~0.15 thick, ~2.6 tall), centred ` +
+      `around the origin, roughly within 12 m. Leave gaps for doors/windows by splitting walls. Keep it simple: ` +
+      `ONE box per piece of furniture (no separate legs, seats or backs — a chair is one 0.5x0.9x0.5 box, a table one ` +
+      `box of its full height), at most about 30 shapes. Write ONLY the JSON array (no markdown, no commentary) to ${outputPath}. ` +
+      `Reply with only the absolute file path.`;
+    await runCodexExec(projectDir, fullPrompt, CODEX_TIMEOUT_MS);
+    if (!fs.existsSync(outputPath) || fs.statSync(outputPath).mtimeMs < startedAtMs) {
+      throw new CodexError("codex exec finished without writing the set file");
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(fs.readFileSync(outputPath, "utf8"));
+    } catch {
+      throw new CodexError("codex exec produced invalid JSON for the set");
+    }
+    if (!Array.isArray(parsed)) throw new CodexError("codex exec did not return a list of shapes");
+    const num = (v, d) => (Number.isFinite(Number(v)) ? Number(v) : d);
+    const vec = (v, d) => (Array.isArray(v) && v.length === 3 ? v.map((x, i) => num(x, d[i])) : d);
+    return parsed
+      .filter((o) => o && typeof o === "object")
+      .slice(0, 80)
+      .map((o) => ({
+        id: String(o.id || nanoid(8)),
+        type: ["box", "cylinder", "sphere", "person"].includes(o.type) ? o.type : "box",
+        label: String(o.label || o.type || "Shape").slice(0, 60),
+        color: /^#[0-9a-f]{6}$/i.test(o.color) ? o.color : "#9aa5b1",
+        position: vec(o.position, [0, 0, 0]).map((x, i) => (i === 1 ? Math.max(0, x) : x)),
+        rotation: num(o.rotation, 0),
+        scale: vec(o.scale, [1, 1, 1]).map((x) => Math.max(0.02, x)),
+        ...(o.type === "person" ? { pose: PERSON_POSES.includes(o.pose) ? o.pose : "standing", scale: [1, 1, 1] } : {}),
+        link: o.link && ["characters", "objects"].includes(o.link.kind) && o.link.id ? { kind: o.link.kind, id: String(o.link.id) } : null,
+        description: String(o.description || "").slice(0, 300),
+      }));
+  } finally {
+    fs.rmSync(scratchDir, { recursive: true, force: true });
+  }
+}

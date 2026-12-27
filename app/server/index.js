@@ -40,8 +40,10 @@ import {
   deleteFont,
   listFolders,
   saveFolders,
+  getSetData,
+  saveSetData,
 } from "./store.js";
-import { generateImageViaCodex, translateTextsViaCodex, CodexError } from "./codex.js";
+import { generateImageViaCodex, translateTextsViaCodex, buildSetViaCodex, CodexError } from "./codex.js";
 import { buildPrompt, buildEntityPrompt, buildEditPrompt } from "./prompt.js";
 import { applyImageFilter } from "./imageFilters.js";
 import { composePageThumbnail } from "./pageThumbnail.js";
@@ -215,7 +217,7 @@ app.get("/api/health", (req, res) => res.json({ ok: true }));
 // they share the same generic CRUD as characters/places/objects, but ENTITY_KINDS is the
 // wider list used only for list/create/update/delete; GENERATABLE_KINDS below stays
 // narrower so a /generate route only exists for kinds that actually have one.
-const ENTITY_KINDS = ["characters", "places", "objects", "references"];
+const ENTITY_KINDS = ["characters", "places", "objects", "references", "sets"];
 const GENERATABLE_KINDS = ["characters", "places", "objects"];
 
 function withEntityUrl(projectId, kind, entity) {
@@ -422,6 +424,48 @@ for (const kind of ENTITY_KINDS) {
     res.json({ ok: true });
   });
 }
+
+// ---------- 3D sets (a blockout scene, staged with a camera for a panel shot) ----------
+
+app.get("/api/projects/:projectId/sets/:id/set", (req, res) => {
+  if (!getEntity(req.params.projectId, "sets", req.params.id)) return res.status(404).json({ error: "set not found" });
+  res.json(getSetData(req.params.projectId, req.params.id));
+});
+
+app.put("/api/projects/:projectId/sets/:id/set", (req, res) => {
+  const saved = saveSetData(req.params.projectId, req.params.id, req.body);
+  if (!saved) return res.status(404).json({ error: "set not found" });
+  res.json(saved);
+});
+
+// "Build with AI": Codex turns a description into (or edits) the set's shape list. The
+// current shapes go along so a request like "add a sofa under the window" edits the set
+// rather than starting over. Returns the new list; the frontend saves it like any edit.
+app.post("/api/projects/:projectId/sets/:id/build", async (req, res) => {
+  try {
+    const { projectId, id } = req.params;
+    if (!getEntity(projectId, "sets", id)) return res.status(404).json({ error: "set not found" });
+    const { prompt, objects = [], placeId } = req.body;
+    if (!prompt?.trim()) return res.status(400).json({ error: "describe the scene first" });
+    const place = placeId ? getEntity(projectId, "places", placeId) : null;
+    const describe = (e) => {
+      const d = e.descriptionDoc ? parseSceneDoc(e.descriptionDoc).plainText : e.fields?.description || "";
+      return d ? `${e.name}: ${d}` : e.name;
+    };
+    const built = await buildSetViaCodex(projectId, {
+      prompt: prompt.trim(),
+      objects,
+      place: place ? describe(place) : null,
+      characters: listEntities(projectId, "characters").map((e) => ({ id: e.id, about: describe(e) })),
+      props: listEntities(projectId, "objects").map((e) => ({ id: e.id, about: describe(e) })),
+    });
+    res.json({ objects: built });
+  } catch (err) {
+    console.error(err);
+    if (err instanceof CodexError) return res.status(502).json({ error: err.message, code: "CODEX_ERROR" });
+    res.status(500).json({ error: err.message });
+  }
+});
 
 // ---------- Custom fonts (uploaded by the user, alongside the fixed preset list) ----------
 // Project-scoped, not panel/bubble-scoped — upload once, every bubble in this project can
@@ -1153,12 +1197,25 @@ app.post("/api/projects/:projectId/pages/:pageId/panels/:panelId/generate", asyn
       currentPageImage,
       referenceCurrentImage,
       previousPanel,
+      setShot,
       ...panelPatch
     } = req.body;
-    Object.assign(panel, panelPatch); // sceneDoc
+    Object.assign(panel, panelPatch); // sceneDoc, setCamera
     savePages(projectId, pages);
 
-    const { plainText, characterIds, placeIds, objectIds, referenceIds, panelIds } = parseSceneDoc(panel.sceneDoc);
+    const { plainText, characterIds: mentionedCharacterIds, placeIds: mentionedPlaceIds, objectIds: mentionedObjectIds, referenceIds, panelIds } =
+      parseSceneDoc(panel.sceneDoc);
+    // A 3D-set shot (see SetEditor) pulls in the set's place and every character/object
+    // linked to a shape in it, so their reference pictures and descriptions come along
+    // exactly as if they'd been @-mentioned in the scene text.
+    const setShotImage = setShot ? decodeDataUrl(setShot.image) : null;
+    const setItems = setShotImage && Array.isArray(setShot.items) ? setShot.items : [];
+    const withLinked = (ids, kind) => [
+      ...new Set([...ids, ...setItems.filter((it) => it.link?.kind === kind && it.link?.id).map((it) => it.link.id)]),
+    ];
+    const characterIds = withLinked(mentionedCharacterIds, "characters");
+    const objectIds = withLinked(mentionedObjectIds, "objects");
+    const placeIds = setShotImage && setShot.placeId ? [...new Set([...mentionedPlaceIds, setShot.placeId])] : mentionedPlaceIds;
     const characters = characterIds.map((id) => getEntity(projectId, "characters", id)).filter(Boolean);
     const places = placeIds.map((id) => getEntity(projectId, "places", id)).filter(Boolean);
     const objects = objectIds.map((id) => getEntity(projectId, "objects", id)).filter(Boolean);
@@ -1224,6 +1281,7 @@ app.post("/api/projects/:projectId/pages/:pageId/panels/:panelId/generate", asyn
       ...(previousPanelImage ? [previousPanelImage] : []),
       ...(currentImage ? [currentImage] : []),
       ...(poseSketchBuffer ? [poseSketchBuffer] : []),
+      ...(setShotImage ? [setShotImage] : []),
     ];
 
     const prompt = buildPrompt({
@@ -1243,6 +1301,7 @@ app.post("/api/projects/:projectId/pages/:pageId/panels/:panelId/generate", asyn
       hasPreviousPanelImage: !!previousPanelImage,
       hasCurrentImage: !!currentImage,
       hasPoseSketch: !!poseSketchBuffer,
+      setShot: setShotImage ? { items: setItems, lens: setShot.lens } : null,
     });
 
     await generateImageViaCodex(projectId, panelImagePath(projectId, pageId, panel.id), prompt, referenceImages);

@@ -5,7 +5,7 @@ import { parseSceneDoc } from "./scene.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECTS_DIR = path.join(__dirname, "projects");
-const ENTITY_KINDS = ["characters", "places", "objects", "references"];
+const ENTITY_KINDS = ["characters", "places", "objects", "references", "sets"];
 
 // Absolute (not relative) so these still resolve correctly for a browser loading the
 // frontend from somewhere else entirely (a centrally-hosted UI) — "localhost" always
@@ -430,4 +430,26 @@ export function panelImageInfo(projectId, pageId, panelId) {
     hasImage: true,
     imageUrl: `${LOCAL_ORIGIN}/projects/${projectId}/pages/${pageId}/panels/${panelId}/image.png?v=${v}`,
   };
+}
+
+// ---------- 3D sets: sets/<id>/set.json ----------
+// A "sets" library entry is an ordinary entity (name, folder, thumbnail image) plus this
+// file: the rough 3D blockout (boxes, stand-in people, walls…) used to stage a camera shot
+// for a panel — see the frontend's SetEditor. placeId optionally ties it to a Place, whose
+// picture and description then come along when a panel is generated from it.
+
+export function getSetData(projectId, setId) {
+  return readJSON(path.join(entityDir(projectId, "sets", setId), "set.json")) || { objects: [], placeId: null };
+}
+
+export function saveSetData(projectId, setId, data) {
+  const dir = entityDir(projectId, "sets", setId);
+  if (!fs.existsSync(path.join(dir, "meta.json"))) return null;
+  const clean = {
+    objects: Array.isArray(data?.objects) ? data.objects : [],
+    placeId: data?.placeId || null,
+    updatedAt: Date.now(),
+  };
+  writeJSON(path.join(dir, "set.json"), clean);
+  return clean;
 }

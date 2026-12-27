@@ -5,13 +5,14 @@ import html2canvas from "html2canvas";
 import {
   Plus, LayoutGrid, MoreHorizontal, ChevronLeft, ChevronRight, Languages, RefreshCw, X, Trash2,
   Pencil, FolderOpen, FilePlus2, SquareStack, LayoutPanelLeft, FileText, FileArchive, BookOpen,
-  ArrowLeft, ArrowRight, Users, MapPin, Box, Image as ImageIcon, Folder, Check,
+  ArrowLeft, ArrowRight, Users, MapPin, Box, Boxes, Image as ImageIcon, Folder, Check,
 } from "lucide-react";
 import { jsPDF } from "jspdf";
 import JSZip from "jszip";
 import { api } from "./api";
 import Terminal from "./Terminal";
 import SceneEditor from "./SceneEditor";
+import { SetEditorModal } from "./SetEditor.jsx";
 import Bubble, {
   newBubble,
   FONTS,
@@ -378,6 +379,7 @@ const ENTITY_KINDS = [
   { value: "places", label: "Places", singular: "place" },
   { value: "objects", label: "Objects", singular: "object" },
   { value: "references", label: "References", singular: "reference" },
+  { value: "sets", label: "3D Sets", singular: "3D set" },
 ];
 
 // References don't have Codex generation, style, or descriptive fields — just a name and
@@ -792,7 +794,7 @@ export default function App() {
   const [projects, setProjects] = useState(null); // null = not loaded yet
   const [currentProjectId, setCurrentProjectId] = useState(null);
   const [kind, setKind] = useState("characters");
-  const [entities, setEntities] = useState({ characters: [], places: [], objects: [], references: [] });
+  const [entities, setEntities] = useState({ characters: [], places: [], objects: [], references: [], sets: [] });
   const [folders, setFolders] = useState({ characters: [], places: [], objects: [], references: [] });
   // Which folder (of the current `kind`) is currently open, filtering the asset grid down
   // to just its contents — null means the root view (folders + unfiled entities).
@@ -1015,13 +1017,13 @@ export default function App() {
   const refreshProjects = useCallback(() => api.listProjects().then(setProjects), []);
 
   const refreshEntities = useCallback((projectId) => {
-    for (const k of ["characters", "places", "objects", "references"]) {
+    for (const k of ["characters", "places", "objects", "references", "sets"]) {
       api.listEntities(projectId, k).then((list) => setEntities((prev) => ({ ...prev, [k]: list })));
     }
   }, []);
 
   const refreshFolders = useCallback((projectId) => {
-    for (const k of ["characters", "places", "objects", "references"]) {
+    for (const k of ["characters", "places", "objects", "references", "sets"]) {
       api.listFolders(projectId, k).then((list) => setFolders((prev) => ({ ...prev, [k]: list })));
     }
   }, []);
@@ -1141,12 +1143,24 @@ export default function App() {
     setEntities((prev) => ({ ...prev, [entityKind]: prev[entityKind].map((e) => (e.id === entityId ? updated : e)) }));
   };
 
+  // 3D Sets open straight into the set editor rather than the entity form.
+  const [openSetId, setOpenSetId] = useState(null);
+  const createSet = async () => {
+    const fd = new FormData();
+    fd.append("name", `Set ${entities.sets.length + 1}`);
+    if (openFolderId) fd.append("folderId", openFolderId);
+    const created = await api.createEntity(currentProjectId, "sets", fd);
+    setEntities((prev) => ({ ...prev, sets: [...prev.sets, created] }));
+    setOpenSetId(created.id);
+  };
+
   const deleteEntityById = async (entityKind, entityId) => {
     const target = entities[entityKind].find((e) => e.id === entityId);
     if (!target) return;
-    if (!window.confirm(`Delete "${target.name}"? This can't be undone.`)) return;
+    if (!window.confirm(`Delete "${target.name}"? This can't be undone.`)) return false;
     await api.deleteEntity(currentProjectId, entityKind, entityId);
     setEntities((prev) => ({ ...prev, [entityKind]: prev[entityKind].filter((e) => e.id !== entityId) }));
+    return true;
   };
 
   // Uploads a font file from the user's computer, makes it available project-wide (not
@@ -1899,7 +1913,7 @@ export default function App() {
 
         <div className="tabs tabs-iconic">
           {ENTITY_KINDS.map((k) => {
-            const KindIcon = { characters: Users, places: MapPin, objects: Box, references: ImageIcon }[k.value];
+            const KindIcon = { characters: Users, places: MapPin, objects: Box, references: ImageIcon, sets: Boxes }[k.value];
             return (
             <button
               key={k.value}
@@ -1911,7 +1925,7 @@ export default function App() {
               }}
             >
               <KindIcon size={15} strokeWidth={1.75} aria-hidden="true" />
-              <span>{k.value === "references" ? "Refs" : k.label}</span>
+              <span>{k.value === "references" ? "Refs" : k.value === "sets" ? "Sets" : k.label}</span>
             </button>
             );
           })}
@@ -1927,8 +1941,8 @@ export default function App() {
           onRenameFolder={renameFolder}
           onDeleteFolder={deleteFolder}
           onMoveToFolder={(entityId, folderId) => moveEntityToFolder(kind, entityId, folderId)}
-          onAddNew={() => setEditingEntity({ kind, entity: null })}
-          onEditEntity={(entity) => setEditingEntity({ kind, entity })}
+          onAddNew={() => (kind === "sets" ? createSet() : setEditingEntity({ kind, entity: null }))}
+          onEditEntity={(entity) => (kind === "sets" ? setOpenSetId(entity.id) : setEditingEntity({ kind, entity }))}
           onRenameEntity={(entityId, name) => renameEntity(kind, entityId, name)}
           onDeleteEntity={(entityId) => deleteEntityById(kind, entityId)}
         />
@@ -2037,6 +2051,8 @@ export default function App() {
           places={entities.places}
           objects={entities.objects}
           references={entities.references}
+          sets={entities.sets}
+          onSetsChanged={() => refreshEntities(currentProjectId)}
           allPanels={allPanelsForMention}
           imagePickerPanels={allPanelsForImagePicker}
           previousPageId={(() => {
@@ -2057,6 +2073,22 @@ export default function App() {
           onCommitExpressions={commitExpressions}
           customFonts={customFonts}
           onUploadFont={uploadCustomFont}
+        />
+      )}
+
+      {openSetId && (
+        <SetEditorModal
+          projectId={currentProjectId}
+          sets={entities.sets}
+          initialSetId={openSetId}
+          places={entities.places}
+          characters={entities.characters}
+          objects={entities.objects}
+          onSetsChanged={() => refreshEntities(currentProjectId)}
+          onDelete={async (id) => {
+            if (await deleteEntityById("sets", id)) setOpenSetId(null);
+          }}
+          onClose={() => setOpenSetId(null)}
         />
       )}
 
@@ -5377,6 +5409,8 @@ function PanelEditor({
   places,
   objects,
   references,
+  sets = [],
+  onSetsChanged,
   allPanels,
   imagePickerPanels,
   previousPageId,
@@ -5434,6 +5468,12 @@ function PanelEditor({
   // saved to the panel itself, only used for the next generate/edit call — see PoseSketchPad.
   const [poseSketch, setPoseSketch] = useState(null); // data URL | null
   const [showPoseSketch, setShowPoseSketch] = useState(false);
+  // A camera shot staged in a place's 3D set (see SetEditor) — { image, placeId, lens,
+  // camera, items }. The rendered view goes to Codex as a composition guide on the next
+  // Generate; the camera itself is saved on the panel (setCamera) so reopening the set
+  // from this panel starts from the same view.
+  const [setShot, setSetShot] = useState(null);
+  const [showSetEditor, setShowSetEditor] = useState(false);
   // A rough cut-and-move layout guide over the panel's CURRENT image (see ManualAdjustPad)
   // — Edit image tab only, since it needs an existing image to cut from. Same ephemeral
   // lifetime as poseSketch: sent alongside the next "Request edit" call, never saved to
@@ -5505,6 +5545,7 @@ function PanelEditor({
         currentPageImage,
         referenceCurrentImage: referenceCurrentImage && panel.hasImage,
         previousPanel: prevPanel,
+        ...(setShot ? { setShot, setCamera: setShot.camera } : {}),
       });
       await onUpdated();
     } catch (err) {
@@ -6166,6 +6207,25 @@ function PanelEditor({
             {poseSketch ? "✓ Pose reference drawn — edit" : "+ Draw pose reference"}
           </button>
 
+          <div className="set-shot-row">
+            <button
+              type="button"
+              className="panel-image-action-btn"
+              onClick={() => setShowSetEditor(true)}
+              title="Place the camera in a place's 3D set — the AI draws this panel from that exact view"
+            >
+              <Box size={14} /> {setShot ? "✓ 3D set shot — edit" : "Stage in 3D set"}
+            </button>
+            {setShot && (
+              <>
+                <img className="set-shot-thumb" src={setShot.image} alt="3D set shot" onClick={() => setShowSetEditor(true)} />
+                <button type="button" className="btn btn-ghost btn-sm" onClick={() => setSetShot(null)} title="Don't use the 3D shot">
+                  <X size={14} />
+                </button>
+              </>
+            )}
+          </div>
+
           <label
             className="tail-toggle reference-last-page-toggle"
             title={
@@ -6589,6 +6649,33 @@ function PanelEditor({
         chatError={editChatError}
         chatMarkers={editChatMarkers}
         onChangeChatMarkers={setEditChatMarkers}
+      />
+    )}
+
+    {showSetEditor && (
+      <SetEditorModal
+        projectId={projectId}
+        sets={sets}
+        initialSetId={setShot?.setId || panel.setCamera?.setId || sets[0]?.id}
+        places={places}
+        characters={characters}
+        objects={objects}
+        onSetsChanged={onSetsChanged}
+        shot={{
+          aspect: (() => {
+            // The slot's real on-page shape (stored panelWidth/Height aren't always set).
+            const el = document.querySelector(`.page-canvas [data-panel-id="${panel.id}"]`) || document.querySelector(`[data-panel-id="${panel.id}"]`);
+            const r = el?.getBoundingClientRect();
+            if (r && r.width > 4 && r.height > 4) return r.width / r.height;
+            return (panel.panelWidth || 640) / (panel.panelHeight || 448);
+          })(),
+          camera: setShot?.camera || panel.setCamera || null,
+        }}
+        onClose={() => setShowSetEditor(false)}
+        onUseShot={(s) => {
+          setSetShot(s);
+          setShowSetEditor(false);
+        }}
       />
     )}
 

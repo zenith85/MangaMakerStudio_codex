@@ -85,7 +85,7 @@ export function describeReferencedEntities({ characters = [], places = [], objec
 // image, then the pose sketch — after every entity/continuity image already pushed by
 // describeReferencedEntities. Each is described by its exact position counted from the
 // end (LAST, SECOND-TO-LAST, ...), since these are the only optional trailing images.
-const TRAILING_ORDINALS = ["LAST", "SECOND-TO-LAST", "THIRD-TO-LAST", "FOURTH-TO-LAST", "FIFTH-TO-LAST"];
+const TRAILING_ORDINALS = ["LAST", "SECOND-TO-LAST", "THIRD-TO-LAST", "FOURTH-TO-LAST", "FIFTH-TO-LAST", "SIXTH-TO-LAST", "SEVENTH-TO-LAST"];
 
 const NO_COPY_PAGE =
   "It is context only, not a layout to copy: do not reproduce its panel grid, borders, speech bubbles, captions, sound effects, or any lettering in your output — draw a single clean panel with no text in it.";
@@ -107,6 +107,7 @@ export function buildPrompt({
   hasPreviousPanelImage = false,
   hasCurrentImage = false,
   hasPoseSketch = false,
+  setShot = null,
 }) {
   const parts = [sceneDescription?.trim() || "A manga panel."];
   parts.push(...describeReferencedEntities({ characters, places, objects, references, continuityPanels }));
@@ -146,6 +147,19 @@ export function buildPrompt({
     trailing.push(
       (o) =>
         `The ${o} attached reference image is a simple hand-drawn stick-figure sketch showing the desired body pose/motion for the main character in this scene — match that pose and body positioning as closely as possible. Do NOT draw, keep, or reference the stick figure itself; render a normal fully-drawn character in that pose.`
+    );
+  }
+  if (setShot) {
+    const items = (setShot.items || [])
+      .map((it) => {
+        const what = it.linkName ? `${it.label} (this is ${it.linkName})` : it.label;
+        const desc = it.description?.trim() ? ` — ${it.description.trim()}` : "";
+        return `${what}, ${it.where}${desc}`;
+      })
+      .join("; ");
+    trailing.push(
+      (o) =>
+        `The ${o} attached reference image is a rough 3D blockout of the scene rendered from the exact camera for this panel${setShot.lens ? ` (${setShot.lens})` : ""}. It sets the COMPOSITION: match its camera angle, height, lens/perspective, framing, and where every element sits and how big it appears. The grey boxes, cylinders and mannequins are only placeholders with text labels — do NOT draw any blocks, mannequins, grid, or labels; replace each placeholder with the real, fully drawn thing it stands for${items ? `. Elements in view: ${items}` : ""}.`
     );
   }
   trailing.forEach((describe, i) => parts.push(describe(TRAILING_ORDINALS[trailing.length - 1 - i])));

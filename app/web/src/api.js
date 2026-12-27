@@ -70,6 +70,10 @@ export const api = {
     req(`/projects/${projectId}/pages/${pageId}/panels/${panelId}`, { method: "DELETE" }),
   movePanel: (projectId, pageId, panelId, direction) =>
     req(`/projects/${projectId}/pages/${pageId}/panels/${panelId}/move`, { method: "POST", ...json({ direction }) }),
+  getSetData: (projectId, setId) => req(`/projects/${projectId}/sets/${setId}/set`),
+  saveSetData: (projectId, setId, data) =>
+    req(`/projects/${projectId}/sets/${setId}/set`, { method: "PUT", ...json(data) }),
+  buildSet: (projectId, setId, body) => req(`/projects/${projectId}/sets/${setId}/build`, { method: "POST", ...json(body) }),
   generatePanel: (projectId, pageId, panelId, body) =>
     req(`/projects/${projectId}/pages/${pageId}/panels/${panelId}/generate`, { method: "POST", ...json(body) }),
   uploadPanelImage: (projectId, pageId, panelId, formData) =>
